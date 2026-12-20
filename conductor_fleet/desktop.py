@@ -122,7 +122,8 @@ class Request(BaseHTTPRequestHandler):
 
     def do_POST(self):
         method = self.route()
-        if (method not in ("plan", "check-update", "storage-policy", "accounts", "submit", "apply-update") or not self.headers.get("Origin")
+        if (method not in ("plan", "check-update", "storage-policy", "accounts", "editor-links", "submit", "apply-update")
+                or not self.headers.get("Origin")
                 or self.headers.get("Content-Type") != "application/json"
                 or self.headers.get("X-Conductor") != "desktop"):
             return self.respond(403, {})
@@ -159,6 +160,19 @@ class Request(BaseHTTPRequestHandler):
                     if not view["connected"] or not 0 <= time.time()-view["at"] < 90:
                         return self.respond(409, {"error": "Scheduler unavailable"})
                     self.respond(200, recipes.enqueue(app.config, data))
+                finally:
+                    app.limit.release()
+            elif method == "editor-links":
+                from . import registration
+                app = self.server.app
+                if app.lens or app.restarting or not app.limit.acquire(blocking=False):
+                    return self.respond(403, {})
+                try:
+                    if data:
+                        if data.keys() != {"editor", "remove"} or type(data["remove"]) is not bool:
+                            return self.respond(400, {})
+                        registration.update(data["editor"], data["remove"], apply=True)
+                    self.respond(200, {"clients": registration.listing()})
                 finally:
                     app.limit.release()
             elif method == "accounts":

@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import connections, offload, projects, retention, storage, store
+from . import connections, offload, projects, reclaim, retention, storage, store
 from .settings import home, load, paths, private, put_json
 
 ERRORS = (OSError, TypeError, ValueError, RuntimeError, KeyError, sqlite3.Error, subprocess.SubprocessError)
@@ -32,6 +32,7 @@ def records():
                 item = retention.read(path)
                 result.append({"kind": "external" if group == "moves" else "archive",
                                "id": path.stem, "bytes": item["bytes"], "state": item["state"],
+                               "estimated": item.get("estimatedFreeBytes"),
                                "freeDelta": (item["after"] - item["before"]
                                              if "after" in item and "before" in item else None),
                                "at": item.get("verifiedAt") or item.get("verified")})
@@ -93,7 +94,7 @@ def workspace_roots(config):
     return [base for base in roots if base.is_dir() and base.resolve() == base]
 
 
-def prune_inputs(config, view, apply=False, limit=6):
+def prune_inputs(config, view, apply=False, limit=6, target=0, refresh=None):
     """Bounded sweep of old, disposable, content-addressed native inputs."""
     blocked = retention.protected(config, view)
     roots = workspace_roots(config)
@@ -122,24 +123,34 @@ def prune_inputs(config, view, apply=False, limit=6):
             for item in files:
                 storage.verify_blob(storage.checked_path(path, item["name"]), item["digest"], item["size"])
             size = sum(item["size"] for item in files)
+            measured = reclaim.folder(path)
+            if measured["lowReturn"]:
+                continue
             if apply:
                 if not config.get("housekeeping", {}).get("cleanScratch") or retention.visible_use(path):
                     continue
                 usage = shutil.disk_usage(path)
-                if usage.free >= storage.reserve(usage.total):
+                floor = storage.reserve(usage.total)
+                if path.stat().st_dev == home().stat().st_dev:
+                    floor = max(floor, target)
+                if usage.free >= floor:
                     continue
                 with retention.locked(home()/"inputs.lock", create=True):
                     if db.execute("SELECT 1 FROM task WHERE source=? AND updated>=?", (path.name, cutoff)).fetchone():
                         continue
                     for file in files:
                         storage.verify_blob(storage.checked_path(path, file["name"]), file["digest"], file["size"])
+                    current = retention.protected(config, refresh()) if refresh else None
+                    if (current is None or any(r["name"].casefold() in current or r["id"] in current for r in group)
+                            or shutil.disk_usage(path).free >= floor or retention.visible_use(path)):
+                        continue
                     for file in files:
                         storage.checked_path(path, file["name"]).unlink()
                     for folder in sorted(path.rglob("*"), key=lambda p: -len(p.parts)):
                         if folder.is_dir() and not folder.is_symlink():
                             folder.rmdir()
                     path.rmdir()
-            result.append({"bytes": size, "removed": apply})
+            result.append({"bytes": size, "removed": apply, "estimatedFreeBytes": measured["estimatedFreeBytes"]})
     return result
 
 
@@ -164,6 +175,13 @@ def folder_guard(config, view, folder):
 
 def sweep(config, refresh, apply=False, previous=None):
     from . import vault
+
+    def confirm():
+        current = refresh()
+        if apply and load().get("housekeeping", {}) != settings:
+            raise ValueError("Storage preferences changed")
+        return current
+
     view = refresh()
     plan = decisions(config, view, (previous or {}).get("samples", []))
     settings = config.get("housekeeping", {})
@@ -174,29 +192,48 @@ def sweep(config, refresh, apply=False, previous=None):
     if apply and not settings.get("automatic"):
         raise ValueError("Enable automatic storage relief before applying")
     if settings.get("cleanScratch") and config.get("backend", "native") == "native":
-        result["inputs"] = prune_inputs(config, view, apply=apply)
+        result["inputs"] = prune_inputs(config, view, apply=apply, target=plan["target"], refresh=confirm)
     if settings.get("archive"):
         if config.get("backend") == "buildctl":
-            result["outputs"] = retention.prepare(config, view, apply, refresh)
+            result["outputs"] = retention.prepare(config, view, apply, confirm, projection=plan)
         else:
-            result["outputs"] = vault.old_outputs(config, refresh, apply=apply)
+            result["outputs"] = vault.old_outputs(config, confirm, apply=apply, target_free=plan["target"])
     if settings.get("relocate") and sys.platform == "darwin":
+        candidates = []
         for entry in settings.get("folders", []):
             src = Path(entry["path"]).expanduser()
             if src.is_symlink() or not src.is_dir():
                 continue
-            if apply:
-                if shutil.disk_usage(src).free >= plan["target"]:
-                    break
-                def guard(path):
-                    if load().get("housekeeping") != settings:
-                        raise ValueError("Storage policy changed")
-                    folder_guard(config, refresh(), path)
-                record = offload.relocate(config, entry, guard, force=True)
-                result["folders"].append({"key": record["key"], "bytes": record["bytes"]})
+            try:
+                folder_guard(config, view, src)
+                estimate = reclaim.folder(src)
+            except ERRORS:
+                result["protected"] = result.get("protected", 0) + 1
+                continue
+            if estimate["lowReturn"]:
+                result["lowReturn"] = result.get("lowReturn", 0) + 1
+                continue
+            candidates.append((entry, estimate))
+        for entry, estimate in sorted(candidates, key=lambda item: reclaim.priority(item[1]), reverse=True):
+            src = Path(entry["path"]).expanduser()
+            if not apply:
+                result["folders"].append({"path": str(src), **estimate})
+                continue
+            if shutil.disk_usage(src).free >= plan["target"]:
                 break
-            folder_guard(config, view, src)
-            result["folders"].append({"path": str(src)})
+
+            def guard(path):
+                if load().get("housekeeping") != settings or shutil.disk_usage(path).free >= plan["target"]:
+                    raise ValueError("Storage policy or demand changed")
+                folder_guard(config, refresh(), path)
+            try:
+                record = offload.relocate(config, entry, guard, force=True)
+            except ERRORS:
+                result["protected"] = result.get("protected", 0) + 1
+                continue
+            result["folders"].append({"key": record["key"], "bytes": record["bytes"],
+                                      "estimatedFreeBytes": estimate["estimatedFreeBytes"]})
+            break
     return result
 
 
@@ -207,11 +244,12 @@ class Watch:
         self.monitor = monitor
         self.read_only = read_only
         self.previous = {}
+        self.low_return = 0
         self.detail = {"moves": [], "status": "Checking"}
         self.wake = threading.Event()
 
     def view(self, data):
-        return summary(self.config, data, self.previous, self.detail)
+        return summary(self.config, data, self.previous, {**self.detail, "lowReturn": self.low_return})
 
     def start(self):
         self.thread = threading.Thread(target=self._run, daemon=False)
@@ -244,6 +282,7 @@ class Watch:
                         return self.monitor.read()
                     outcome = sweep(self.config, fresh, apply=True, previous=plan)
                     self.detail = {"moves": records(), "status": label}
+                    self.low_return = outcome.get("lowReturn", 0) + outcome["outputs"].get("lowReturn", 0)
                     if outcome["outputs"].get("holdUntil") or outcome["outputs"].get("hold"):
                         self.detail["status"] = "Waiting for space to settle"
             except ERRORS:

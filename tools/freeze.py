@@ -37,6 +37,45 @@ def notices(folder):
     (folder/"THIRD-PARTY.txt").write_text("\n\n".join(report),encoding="utf-8")
 
 
+def check_connection(binary, env, root):
+    """A fresh home tests the packaged CLI without opening any real profiles."""
+    account = root/"Test account"
+    project = account/"projects"/"A new project"
+    project.mkdir(parents=True)
+    settings = account/".codex"/"config.toml"
+    settings.parent.mkdir()
+    settings.write_bytes(b'# local profile\n')
+    item = project/"sample"
+    item.write_bytes(b"hello")
+    child = {**env, "HOME":str(account), "USERPROFILE":str(account), "CONDUCTOR_HOME":str(root/"state")}
+
+    def read(*args):
+        return json.loads(run(binary, *args, env=child, stdout=subprocess.PIPE, timeout=45).stdout)
+
+    assert read("estimate", project)["bytes"] == 5
+    assert {c["id"] for c in read("editors") if c["state"] != "absent"} == {"codex"}
+    assert read("connect-editor","codex")["client"]["state"] == "available"
+    read("connect-editor","codex","--apply")
+    import tomllib
+    server = tomllib.loads(settings.read_text())["mcp_servers"]["conductor"]
+    assert Path(server["command"]).samefile(binary) and server["args"] == ["mcp","--editor","codex"]
+    messages = [
+        {"id":1,"method":"initialize","params":{"capabilities":{"roots":{}}}},
+        {"method":"notifications/initialized"},
+        {"id":"workspace-1","result":{"roots":[{"uri":project.as_uri()}]}},
+        {"id":2,"method":"tools/list"}]
+    script = "".join(json.dumps({"jsonrpc":"2.0",**message})+"\n" for message in messages)
+    output = run(binary,*server["args"],input=script.encode(),env=child,stdout=subprocess.PIPE,timeout=30)
+    packets = [json.loads(line) for line in output.stdout.splitlines()]
+    assert [p["id"] for p in packets] == [1,"workspace-1",2]
+    assert any(t["name"] == "fleet_workspace" for t in packets[-1]["result"]["tools"])
+    beats = list((root/"state"/"editors").glob("*.json"))
+    assert len(beats) == 1 and json.loads(beats[0].read_bytes())["name"] == project.name
+    assert read("connect-editor","codex","--remove","--apply")["client"]["state"] == "available"
+    assert settings.read_bytes().strip() == b"# local profile"
+    print("Editor connection, workspace heartbeat and storage estimate passed",flush=True)
+
+
 def package(folder):
     from icons import icons
     icons(folder/"icons")
@@ -58,6 +97,7 @@ def package(folder):
         run(binary,"--version", env=env)
         data = json.loads(run(binary,"storage",env=env,stdout=subprocess.PIPE).stdout)
         assert data and data[0]["role"] == "system" and data[0]["online"]
+        check_connection(binary,env,Path(temp).resolve())
         if sys.platform.startswith("linux"):
             # Exercise real host tools from the frozen program, both with a
             # custom search path and with the default Linux system path.

@@ -209,6 +209,7 @@ export function preferences(s){
        diag("The connected broker manages its own build copies. These settings apply to this computer.")}
     ${option("archive","Archive completed results",p.archives?"After "+p.age+" days, copy eligible outputs to the archive. Verify the copy and save a restore record before removing local files.":"Add an archive volume first.",p.archive,p.archives)}
     ${option("relocate","Move approved builds",p.canRelocate?seq(p.managed,"approved folder")+". The original paths will need the external drive.":"Register individual build folders on a Mac first.",p.relocate,p.canRelocate)}
+    ${p.lowReturn?diag("Last check skipped "+seq(p.lowReturn,"item")+" that would free little or no space. Shared blocks can stay on disk after a move."):""}
     ${s.privacy?diag("Presentation mode is read-only."):`<button class="primary" type="submit">Save preferences</button>`}
     <p role="status" class="explain" id="care-result"></p></form>
     ${Number.isFinite(f.free)?"<h3>How the target is calculated</h3>"+
@@ -228,6 +229,7 @@ export function moveHistory(s){
       const cmd=archive?"restore-job "+m.id+" NEW_FOLDER":"restore-folder "+m.id;
       return `<div class="move">${row(archive?"Archive":"External drive",size(m.bytes)+" · "+m.state)}
         <small>${m.at?e(new Date(m.at*1000).toLocaleString()):"Time unavailable"}</small>
+        ${Number.isFinite(m.estimated)?row("Estimated space to recover",size(m.estimated)):""}
         ${Number.isFinite(m.freeDelta)?row("Observed free space change",(m.freeDelta<0?"−":"+")+size(Math.abs(m.freeDelta))):""}
         ${!s.privacy&&ready?`<code>conductor ${e(cmd)}</code>`:""}</div>`;
     }).join("");

@@ -199,6 +199,15 @@ form label{font-size:14px;font-weight:560}
   padding:12px 4px;border-radius:0;border:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .connection small{grid-column:2;grid-row:1/3;align-self:center;color:var(--mint);font-size:14px}
 .connection span{font-size:13px;color:var(--muted)}
+.link-lead{margin-top:0}
+#editor-list{margin:12px 0 8px}
+#editor-list .connection{padding-inline:0;cursor:default}
+#editor-list .text-link{min-height:40px}
+#editor-note{min-height:1.5em;margin-bottom:12px;color:var(--mint)}
+#editor-note.attention{color:var(--warm)}
+#editor-list .linked{color:var(--mint)}
+#reload-links{border:1px solid var(--edge);margin-bottom:8px;min-height:40px}
+#reload-links+details summary{cursor:pointer;font-size:14px;color:var(--soft);padding-block:8px}
 .sample{display:block;margin:12px 0;overflow-wrap:anywhere;padding:12px;background:var(--base);color:var(--blue);
   border-radius:6px;font:13px/1.6 var(--measure)}
 .approved{margin-top:24px;padding:18px 0 0;border-top:1px solid var(--edge)}
