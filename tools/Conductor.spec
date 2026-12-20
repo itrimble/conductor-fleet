@@ -34,7 +34,7 @@ if mac:
     app = BUNDLE(dist, name="Conductor.app", icon=str(icons / "Conductor.icns"),
                  bundle_identifier="com.iantrimble.buildfleet.mac", version=version, info_plist={
                      "CFBundleDisplayName":"Conductor", "CFBundleName":"Conductor",
-                     "CFBundleShortVersionString": version, "CFBundleVersion":"1001",
+                     "CFBundleShortVersionString": version, "CFBundleVersion":"1002",
                      "NSHighResolutionCapable":True, "LSMinimumSystemVersion":"13.0",
                      "NSAppTransportSecurity":{"NSAllowsLocalNetworking":True},
                      "NSHumanReadableCopyright":"Copyright © 2026 Ian Trimble",

@@ -44,7 +44,8 @@ class WindowChecks(unittest.TestCase):
             with urllib.request.urlopen(req,timeout=4) as response:
                 return response.status,json.load(response)
         except urllib.error.HTTPError as error:
-            return error.code,json.loads(error.read())
+            with error:
+                return error.code,json.loads(error.read())
 
     def test_private_presentation_is_readonly(self):
         url = self.local()
