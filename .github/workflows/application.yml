@@ -1,0 +1,65 @@
+name: Application
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+            file: conductor-linux-x86_64
+          - platform: Windows
+            runner: windows-2025
+            file: Conductor-windows-x86_64.exe
+          - platform: macOS
+            runner: macos-15
+            file: Conductor-macos-arm64.zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install packaging tools
+        run: python -m pip install --only-binary=:all: -r tools/requirements.txt
+      - name: Run tests, freeze app and exercise the binary
+        run: python -B tools/freeze.py --prepared
+      - name: Exercise a native WebKit window without showing a desktop
+        if: runner.os == 'macOS'
+        run: build/bundles/Conductor.app/Contents/MacOS/Conductor open --smoke-window
+      - name: Check the portable app
+        if: runner.os == 'Linux'
+        run: |
+          python -B tools/portable.py dist/conductor.pyz
+          python -I dist/conductor.pyz self-test
+      - name: Record the executable checksum
+        run: python -c "from pathlib import Path; import hashlib; print(hashlib.sha256(Path('dist/${{ matrix.file }}').read_bytes()).hexdigest())"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: ${{ matrix.platform }}-${{ github.sha }}
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+  verify:
+    name: Conductor checks
+    needs: package
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful packages on all platforms
+        env:
+          RESULT: ${{ needs.package.result }}
+        run: test "$RESULT" = success
