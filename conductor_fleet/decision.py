@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 from urllib.request import urlopen
 
+from .trust import https_context
+
 REVISION = "8d64b784777d2cf7d5527a0edab769bc323c84c1"
 # SHA-256 manifest in the same order as a checksum file.
 SHA256SUMS = """\
@@ -36,7 +38,7 @@ def install(folder: Path):
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as body:
             temp = Path(body.name)
         try:
-            with urlopen(url, timeout=75) as src, temp.open("wb") as dest:
+            with urlopen(url, timeout=75, context=https_context()) as src, temp.open("wb") as dest:
                 if not src.geturl().startswith("https://"):
                     raise ValueError("Unexpected redirect")
                 while chunk := src.read(2**20):

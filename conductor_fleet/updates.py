@@ -15,6 +15,7 @@ import time
 import urllib.request
 
 from . import __version__, retention
+from .trust import https_context
 from .settings import home, private, put_json, system
 
 PUBLIC = "3RDkCOpnfJruPySq6nccem4P2zF/3xLwWA2tOzYr73I="
@@ -86,7 +87,7 @@ def verify(envelope, name):
 
 def request(url):
     response = urllib.request.urlopen(urllib.request.Request(url, headers={
-        "User-Agent": "Conductor/" + __version__}), timeout=30)
+        "User-Agent": "Conductor/" + __version__}), timeout=30, context=https_context())
     if not response.url.startswith("https://"):
         response.close()
         raise ValueError("Expected a secure download")
