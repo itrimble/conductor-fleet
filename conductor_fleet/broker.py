@@ -37,8 +37,13 @@ def binary(config):
 
 
 def status(config, age=36):
-    result = subprocess.run([binary(config), "status", "--cached", "--max-age", str(age), "--json"],
-                            capture_output=True, timeout=88, check=True, stdin=subprocess.DEVNULL)
+    try:
+        result = subprocess.run([binary(config), "status", "--cached", "--max-age", str(age), "--json"],
+                                capture_output=True, timeout=88, check=True, stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Check the broker status command and its SSH connection (exit {exc.returncode})") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("The broker status command timed out") from exc
     raw = json.loads(result.stdout)
     if not isinstance(raw.get("machines"), dict) or not isinstance(raw.get("jobs"), list):
         raise ValueError("Fleet status incomplete")

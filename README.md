@@ -80,6 +80,10 @@ Use a local stdio MCP server with `conductor` as the program. For example, a cli
 
 Change the editor name and supply an absolute project path if the client starts elsewhere. The editor can ask for status, project folders, placement previews and explanations. Its connection expires after 90 seconds without a heartbeat. For a build, run `conductor run` in an editor task or terminal. The MCP tools are read-only.
 
+### When several editors use the same broker
+
+In an existing Build Fleet installation on macOS or Linux, a busy SSH server can reject inventory checks even though a build fits. If the broker already uses a private OpenSSH control directory at `~/.ssh/cond-broker` (mode 0700), `conductor setup --broker-peer builder --apply` lets inventory reuse that connection. Substitute the broker alias from your configured `inventoryPeers`. The app checks the directory owner, disallows links and keeps agent forwarding off. Other workers retain their own connections.
+
 ## Keep the laptop usable
 
 - **Working drive.** Use `conductor setup --scratch /path/to/mounted-drive --apply` to give builds their own space. Conductor checks the system drive separately.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conductor-fleet"
-version = "0.4.1"
+version = "0.4.2"
 description = "Place development tasks across your own machines, with local receipts and a live fleet map."
 authors = [{name = "Ian Trimble"}]
 license = "MIT"

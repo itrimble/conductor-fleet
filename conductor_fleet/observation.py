@@ -27,7 +27,7 @@ def peer_inventory(alias, config, tails):
     if tool not in ("conductor", "~/.local/bin/conductor", "~/.local/bin/conductor-observe"):
         raise ValueError("Unsupported inventory command")
     try:
-        proc = subprocess.run([*connections.ssh(alias), tool, "inventory"],
+        proc = subprocess.run([*connections.ssh(alias, config), tool, "inventory"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
         if len(proc.stdout) > 4_000_000:
             raise ValueError("Oversized inventory")

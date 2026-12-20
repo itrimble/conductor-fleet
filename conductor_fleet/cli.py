@@ -43,6 +43,7 @@ def parser():
     init.add_argument("--name")
     init.add_argument("--broker", type=Path)
     init.add_argument("--peer", action="append")
+    init.add_argument("--broker-peer", help="Reuse an enrolled broker's private SSH connection on Unix")
     init.add_argument("--accept-jobs", action="store_true")
     init.add_argument("--scratch", type=Path)
     init.add_argument("--archive", type=Path)
@@ -137,6 +138,13 @@ def setup(args, config):
         if not path.is_file():
             raise ValueError("Choose the installed broker")
         updated.update(backend="buildctl", buildctl=str(path))
+    if args.broker_peer:
+        alias = check_name(args.broker_peer)
+        if (updated.get("backend") != "buildctl" or os.name != "posix" or alias == updated["name"]
+                or alias not in updated.get("inventoryPeers", [])):
+            raise ValueError("Choose a remote inventory peer for the existing broker on Unix")
+        updated["brokerPeer"] = alias
+        connections.multiplex(alias, updated)
     if args.peer:
         updated["peers"] = sorted(set(updated.get("peers", [])) | {check_name(p) for p in args.peer})
     if updated["name"] in updated["peers"]:
@@ -343,7 +351,24 @@ def process(args, config):
         show({"ok": True, "os": system(), "version": __version__})
 
 
+def restore_host_libraries(environ, platform, frozen):
+    """The Linux bootloader prepends private libraries needed to start Python.
+
+    A child shell or SSH executable may need a newer version of the same
+    library. Restore the caller's search path before starting any threads.
+    Keep in-process modules and the app's private state in place.
+    """
+    if not frozen or not platform.startswith("linux"):
+        return
+    original = environ.pop("LD_LIBRARY_PATH_ORIG", "")
+    if original:
+        environ["LD_LIBRARY_PATH"] = original
+    else:
+        environ.pop("LD_LIBRARY_PATH", None)
+
+
 def main(argv=None):
+    restore_host_libraries(os.environ, sys.platform, getattr(sys, "frozen", False))
     if os.name != "nt":
         os.umask(0o077)
     if sys.platform == "darwin" and getattr(sys, "frozen", False):

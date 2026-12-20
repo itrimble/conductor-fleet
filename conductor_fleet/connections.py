@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -35,8 +36,24 @@ def read_object(argv):
         return None
 
 
-def ssh(name):
-    return ["ssh", *SSH_OPTIONS, check_name(name)]
+def multiplex(name, config):
+    """Reuse only an explicitly enrolled Build Fleet broker on Unix."""
+    if (os.name != "posix" or config.get("backend") != "buildctl"
+            or config.get("brokerPeer") != name):
+        return []
+    folder = Path.home() / ".ssh" / "cond-broker"
+    parent = folder.parent.lstat()
+    child = folder.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or not stat.S_ISDIR(child.st_mode)
+            or child.st_uid != os.geteuid() or parent.st_uid != os.geteuid()
+            or parent.st_mode & 0o022 or stat.S_IMODE(child.st_mode) != 0o700):
+        raise ValueError("Use a private, user-owned SSH control directory")
+    return ["-4", "-o", "ControlPath=~/.ssh/cond-broker/%C", "-o", "ControlMaster=auto",
+            "-o", "ControlPersist=180s"]
+
+
+def ssh(name, config=None):
+    return ["ssh", *SSH_OPTIONS, *multiplex(name, config or {}), check_name(name)]
 
 
 def tailnet():
