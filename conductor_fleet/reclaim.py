@@ -89,8 +89,11 @@ def walk(root):
     def visit(folder):
         with os.scandir(folder) as entries:
             for entry in entries:
-                info = entry.stat(follow_symlinks=False)
-                if info.st_dev != device or stat.S_ISLNK(info.st_mode):
+                # Windows DirEntry.stat() can report st_dev, st_ino and
+                # st_nlink as zero. Ask the filesystem about the actual path.
+                info = os.stat(entry.path, follow_symlinks=False)
+                reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                if reparse or info.st_dev != device or stat.S_ISLNK(info.st_mode):
                     continue
                 if stat.S_ISDIR(info.st_mode):
                     yield from visit(entry.path)

@@ -72,6 +72,22 @@ class Recoverable(unittest.TestCase):
         self.assertEqual(result["estimatedFreeBytes"], 0)
         self.assertEqual(result["files"], 1)
 
+    def test_directory_cache_with_zero_device_id_uses_real_file_identity(self):
+        from contextlib import nullcontext
+        entry = SimpleNamespace(path=str(self.data), stat=lambda **kw: SimpleNamespace(st_dev=0, st_nlink=0))
+        with patch.object(os, "scandir", return_value=nullcontext([entry])):
+            result = reclaim.folder(self.copy)
+        self.assertEqual(result["files"], 1)
+        self.assertEqual(result["bytes"], self.data.stat().st_size)
+        self.assertEqual(result["linkedFiles"], 0)
+
+    def test_hard_links_count_files_but_never_spare_bytes(self):
+        os.link(self.data, self.root/"another")
+        result = reclaim.folder(self.copy)
+        self.assertEqual(result["files"], 1)
+        self.assertEqual(result["linkedFiles"], 1)
+        self.assertEqual(result["estimatedFreeBytes"], 0)
+
     def test_declared_outputs_cannot_change(self):
         metadata = retention.tree(self.copy, ["output"], 9e9, 9e9)
         self.data.write_bytes(b"changed")
