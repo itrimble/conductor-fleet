@@ -1,0 +1,43 @@
+PRAGMA foreign_keys=ON;
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS project(
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL, editor TEXT NOT NULL, seen REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task(
+    id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL, project TEXT NOT NULL REFERENCES project(id),
+    step TEXT NOT NULL, spec TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL,
+    updated REAL NOT NULL, reason TEXT NOT NULL DEFAULT '', host TEXT, ticket TEXT UNIQUE,
+    source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS task_queue ON task(state, created);
+CREATE TABLE IF NOT EXISTS decision(
+    seq INTEGER PRIMARY KEY, task TEXT REFERENCES task(id), at REAL NOT NULL, policy TEXT NOT NULL,
+    prediction TEXT NOT NULL, alternatives TEXT NOT NULL, selected TEXT, explanation TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lease(
+    task TEXT PRIMARY KEY REFERENCES task(id), host TEXT NOT NULL, root TEXT NOT NULL,
+    writer INTEGER NOT NULL, memory INTEGER NOT NULL, disk INTEGER NOT NULL,
+    issued REAL NOT NULL, expires REAL NOT NULL, renewed REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS exclusive_writer ON lease(root) WHERE writer=1;
+CREATE TABLE IF NOT EXISTS run(
+    task TEXT PRIMARY KEY REFERENCES task(id), ticket TEXT NOT NULL UNIQUE, started REAL NOT NULL,
+    adapter TEXT NOT NULL, pid INTEGER, ended REAL, exit_code INTEGER
+);
+CREATE TABLE IF NOT EXISTS receipt(
+    task TEXT PRIMARY KEY REFERENCES task(id), at REAL NOT NULL, body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outcome(
+    task TEXT PRIMARY KEY REFERENCES task(id), host TEXT NOT NULL, family TEXT NOT NULL,
+    elapsed REAL NOT NULL, passed INTEGER NOT NULL, at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS by_family ON outcome(family,host,at);
+CREATE TABLE IF NOT EXISTS event(
+    seq INTEGER PRIMARY KEY, at REAL NOT NULL, task TEXT, kind TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archive(
+    digest TEXT PRIMARY KEY, size INTEGER NOT NULL, volume TEXT NOT NULL, verified REAL NOT NULL
+);
+PRAGMA user_version=1;
+COMMIT;

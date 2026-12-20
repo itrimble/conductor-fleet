@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Conductor local records v1",
+  "$defs": {
+    "Task": {
+      "type": "object",
+      "required": [
+        "id",
+        "project",
+        "source",
+        "step",
+        "state",
+        "created"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "step": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Decision": {
+      "type": "object",
+      "required": [
+        "task",
+        "at",
+        "policy",
+        "prediction",
+        "alternatives",
+        "explanation"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1
+        },
+        "at": {
+          "type": "number",
+          "minimum": 0
+        },
+        "policy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prediction": {
+          "type": "object"
+        },
+        "alternatives": {
+          "type": "array"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Lease": {
+      "type": "object",
+      "required": [
+        "task",
+        "host",
+        "memory",
+        "disk",
+        "expires"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memory": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Run": {
+      "type": "object",
+      "required": [
+        "task",
+        "ticket",
+        "adapter",
+        "started"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "started": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Receipt": {
+      "type": "object",
+      "required": [
+        "task",
+        "host",
+        "source",
+        "state",
+        "ticket",
+        "check",
+        "outputs"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 1
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputs": {
+          "type": "array"
+        }
+      }
+    },
+    "Outcome": {
+      "type": "object",
+      "required": [
+        "task",
+        "host",
+        "family",
+        "elapsed",
+        "passed",
+        "at"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "elapsed": {
+          "type": "number",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "at": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

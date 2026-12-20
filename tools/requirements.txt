@@ -1,0 +1,5 @@
+pyinstaller==6.22.3
+cryptography==51.0.1
+pillow==13.0.0
+pyobjc-framework-WebKit==13.1; sys_platform == 'darwin'
+pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'

@@ -1,2 +1,110 @@
-# conductor-fleet
-A local-first desktop app for scheduling development work across your own computers.
+<img src="assets/mark.svg" width="54" height="54" alt="">
+
+# Conductor
+
+**Give your next build to a computer that has room for it.**
+
+I had two machines ready for Linux work and a Mac package sitting in the queue. The Mac was 2.8 GiB short of space. One line in the queue explained why all that spare CPU wasn't helping.
+
+[Website](https://conductor.remnantsecurity.com) · [Downloads](https://github.com/itrimble/conductor-fleet/releases) · [MIT license](LICENSE)
+
+![Conductor with a Mac package waiting for disk space and two Linux computers ready for work.](assets/fleet.png)
+
+*My live fleet in presentation mode on December 20, 2026 at 12:02 a.m. Central. The computer names are masked. I took this while Conductor was trying to package itself.*
+
+## What runs where
+
+Conductor is a desktop app, a command-line tool and an editor connection in the same executable. Open it in a project to see the machines, the current queue and anything blocking that project. A moving signal means there's activity. You can turn motion off or use the list.
+
+The scheduler checks tools, memory, storage, current jobs, locks and file conflicts. It ranks eligible machines using their headroom and comparable completed jobs. A busy fleet leaves work queued. A worker that disappears after launch leaves a receipt to reconcile. A second run could overwrite the first one's output.
+
+You can also connect an existing Build Fleet broker. In that mode the broker owns admission, reservations and execution. The map shows the broker's decisions. The standalone queue works without it.
+
+## Try it on one computer
+
+Start with a Git project you trust. The standalone worker copies tracked files, including edits, into an isolated working directory. Use `--include` for a specific additional file. Review inputs before using another computer. A working directory is not a security sandbox. Build scripts run with your user account's privileges.
+
+On macOS drag the app into Applications and open it. The command is inside the bundle at `/Applications/Conductor.app/Contents/MacOS/Conductor`. On Linux make the downloaded file executable and put it on your path as `conductor`. On Windows use `Conductor-windows-x86_64.exe`. Linux and Windows open the local interface in a browser window.
+
+For a source checkout with Python 3.11 or later, run these commands from this repository.
+
+```sh
+python3 -m pip install .
+conductor self-test
+conductor setup --name laptop --root "$HOME/projects" --apply
+conductor open --project .
+```
+
+Substitute the directory that holds your projects. The app looks one level down and notices new folders on the next inventory. Matching names across computers are a browsing aid. Each submitted job gets a fresh snapshot.
+
+In another terminal, try these commands in the Conductor checkout.
+
+```sh
+conductor plan "Run the tests and build a package"
+conductor run --step Tests --memory 1 --disk 1 --requires python3 -- python3 -B -m unittest discover -s tests
+conductor run --save-as "Check Conductor" --memory 1 --disk 1 --requires python3 -- python3 -B -m unittest discover -s tests
+```
+
+The third command saves the task on this computer. Open **Plan work**, select the project, review the task and queue it. Keep passwords and credentials out of command arguments. Use `--output` for each file you want back, `--after` for a prior task and `--exclusive` to serialize access to a checkout. Memory and disk arguments use GiB.
+
+## Add a worker
+
+Use machines and SSH accounts you trust. Check the SSH alias, the host key and noninteractive sign-in first. Install Conductor on each computer. The worker must find `conductor` on its noninteractive SSH path. Choose one computer to own the queue.
+
+```sh
+# On the worker
+conductor setup --name builder --accept-jobs --apply
+
+# On the computer where you edit
+conductor setup --peer builder --apply
+conductor network
+conductor status
+```
+
+Use the same SSH alias as the worker's name. Conductor uses your SSH configuration, including LAN or Tailscale routes, over standard input and output. The app interface listens only on the local loopback address. A worker needs no new listening port. Leave the desktop open or use `conductor drain` to service a saved queue.
+
+## Connect an editor
+
+Use a local stdio MCP server with `conductor` as the program. For example, a client that starts servers inside your project can use this entry.
+
+```json
+{
+  "mcpServers": {
+    "conductor": {
+      "command": "conductor",
+      "args": ["mcp", "--editor", "codex", "--project", "."]
+    }
+  }
+}
+```
+
+Change the editor name and supply an absolute project path if the client starts elsewhere. The editor can ask for status, project folders, placement previews and explanations. Its connection expires after 90 seconds without a heartbeat. For a build, run `conductor run` in an editor task or terminal. The MCP tools are read-only.
+
+## Keep the laptop usable
+
+- **Working drive.** Use `conductor setup --scratch /path/to/mounted-drive --apply` to give builds their own space. Conductor checks the system drive separately.
+- **File server.** Mount your share and use `conductor setup --archive /path/to/mounted-share --apply`. Try `conductor archive path/to/result.zip` and `conductor restore DIGEST path/to/new-file.zip`. The app reads back the stored object before accepting it.
+- **Storage care.** Automatic cleanup starts off. See the forecast with `conductor prepare`. Enable individual actions under **Manage storage in the Storage view**. Only eligible completed copies can be retired. Archived outputs have a minimum age of seven days. On macOS, `manage-folder` lets you nominate a specific idle build folder for relocation. Its original path becomes a link and needs the drive attached. Use `conductor moves` and `restore-folder` or `restore-job` for recovery.
+- **Sync.** The Network view shows Mutagen's status and unresolved conflicts. Preview `conductor sync PROJECT PEER DESTINATION` before using `--apply`. Connect one project at a time. Conductor doesn't choose a winning edit for you.
+
+## Local AI and optional cloud work
+
+The placement model learns from your receipts. An optional loopback lab router can propose a plan and supply a scheduling preference. It needs compatible health, model inventory and chat endpoints. The rules still decide eligibility. The planner receives the brief and project type only when you request advice. A plan can never submit an arbitrary command.
+
+The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.
+
+Coding account discovery and cloud dispatch both start off. Account discovery asks supported installed clients for status, plan and limits. It doesn't grant permission to spend anything. For cloud work you must also approve a provider, a clean public checkout, a commit, a task digest and a daily limit. A matching GitHub Actions workflow or Codex cloud environment can then be considered with `--overflow PROFILE`. Providers may charge you. Start with `--preview`.
+
+## Check, upgrade or roll back
+
+```sh
+conductor upgrade
+conductor upgrade --apply
+conductor upgrade --rollback --apply
+```
+
+Packaged releases check a signed manifest and the exact download. Updates wait for an idle native queue, save settings and database backups, and run a self-test. Restart after installation. The standalone Python archive needs the `updates` extra for signature verification. For a source install, update through the same Python environment.
+
+To run the tests and build a package on its target operating system, use `python -m unittest discover -s tests` and `python tools/freeze.py`. The packaging script creates an isolated environment, tests the source and checks the resulting executable.
+
+Please report problems with the version, platform, action and outcome. Scrub local paths, network details, access tokens and project names from logs and screenshots.

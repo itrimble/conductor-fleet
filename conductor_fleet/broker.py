@@ -1,0 +1,231 @@
+"""Optional adapter for a pre-existing Build Fleet installation.
+
+Only the broker can admit work. Its JSON is projected through allowlists before
+reaching a browser, editor or local assistant. The API never exposes argv.
+"""
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+from . import projects
+from .settings import check_name, GIB
+
+ACTIVE = {"reserved", "running", "staging", "collecting", "cancelling"}
+STEPS = {"staging": "Preparing files", "executing": "Running", "building": "Building",
+         "collecting": "Collecting outputs", "recovering": "Checking receipt",
+         "compiling": "Compiling", "testing": "Testing"}
+KNOWN = {"codex": "Codex", "claude": "Claude Code", "claude-code": "Claude Code",
+         "opencode": "OpenCode", "zed": "Zed", "cursor": "Cursor", "vscode": "VS Code",
+         "vs-code": "VS Code", "xcode": "Xcode", "hermes": "Hermes", "pi": "Pi",
+         "claude-app": "Claude", "chatgpt-app": "ChatGPT", "mcode": "MCode", "t3": "T3",
+         "grok-bot": "Grok", "grok": "Grok", "qwen": "Qwen", "cli": "CLI", "conductor": "Conductor"}
+
+
+def editor_name(value):
+    return KNOWN.get(str(value).lower().replace(" ", "-"), "Other editor")
+
+
+def binary(config):
+    p = Path(config["buildctl"]).expanduser()
+    if not p.is_absolute() or not p.is_file():
+        raise ValueError("Choose a trusted absolute broker executable")
+    return str(p)
+
+
+def status(config, age=36):
+    result = subprocess.run([binary(config), "status", "--cached", "--max-age", str(age), "--json"],
+                            capture_output=True, timeout=88, check=True, stdin=subprocess.DEVNULL)
+    raw = json.loads(result.stdout)
+    if not isinstance(raw.get("machines"), dict) or not isinstance(raw.get("jobs"), list):
+        raise ValueError("Fleet status incomplete")
+    return raw
+
+
+def invoke(config, root, spec, origin=None, key=None):
+    from .observation import guard_all
+    if error := guard_all(config, root):
+        raise ValueError(error)
+    if (root / ".git").exists():
+        unmerged = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false",
+                                   "ls-files", "-u", "-z"], capture_output=True, check=True, timeout=15)
+        if unmerged.stdout:
+            raise ValueError("Resolve Git conflicts before submitting")
+    agent = (origin or projects.editor()).replace(" ", "-").lower()
+    identity = key or secrets.token_hex(8)
+    if not re.fullmatch("[0-9a-f]{16}", identity):
+        raise ValueError("Use a sixteen-character lowercase hexadecimal request ID")
+    args = [binary(config), "run", "--project", str(root), "--agent", agent,
+            "--request-id", identity, "--memory-gb", str(spec["memory"] / 1e9),
+            "--disk-gb", str(spec["disk"] / 1e9)]
+    if spec["os"] != "any":
+        args += ["--os", spec["os"]]
+    if spec.get("pin"):
+        args += ["--host", check_name(spec["pin"])]
+    for field, flag in (("outputs", "--output"), ("requires", "--requires")):
+        for value in spec[field]:
+            args += [flag, value]
+    if sys.platform == "darwin":
+        args += ["--background"]
+    # On Linux the existing broker uses foreground supervision.
+    args.extend(["--", *spec["argv"]])
+    print(f"Broker request {identity}", file=sys.stderr, flush=True)
+    sent = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=sys.stderr)
+    if sent.returncode:
+        raise RuntimeError(f"Broker returned {sent.returncode}. Check request {identity} before resubmitting.")
+    return {"id": identity, "adapter": "buildctl",
+            "state": "submitted" if sys.platform == "darwin" else "completed"}
+
+
+def local_receipt(config, identifier):
+    if not re.fullmatch("[a-f0-9]{16}", identifier):
+        return None
+    root = config.get("results")
+    if not root:
+        return None
+    try:
+        file = Path(root).expanduser() / identifier / "receipt.json"
+        data = json.loads(file.read_bytes())
+        return data if data.get("id") == identifier else None
+    except (OSError, ValueError):
+        return None
+
+
+def receipt_summary(config, job, data=None):
+    spec = job["spec"]
+    record = data or local_receipt(config, job["id"])
+    if not record:
+        return None
+    expected = job.get("host")
+    aliases = config.get("machines", {}).get(expected, {}).get("aliases", [])
+    identity = record.get("host")
+    match = (record.get("id") == job["id"] and expected and (identity == expected or identity in aliases)
+             and bool(record.get("source_digest"))
+             and record["source_digest"] == spec.get("source_digest")
+             and record.get("argv") == spec.get("argv") and record.get("launched") is True
+             and record.get("exit_code") == job.get("result"))
+    return {"verified": match, "exit": record.get("exit_code"),
+            "elapsed": max(0, (record.get("finished") or 0) - (record.get("started") or 0)),
+            "outputs": len(spec.get("outputs", [])), "check": "receipt matched" if match else "review required"}
+
+
+def alternatives(items):
+    choices = []
+    for entry in items:
+        ram, disk = entry.get("memory") or {}, entry.get("disk") or {}
+        explanations = []
+        if ram.get("shortfallBytes"):
+            explanations.append(f"RAM short by {ram['shortfallBytes'] / GIB:.1f} GiB")
+        if disk.get("shortfallBytes"):
+            explanations.append(f"Disk short by {disk['shortfallBytes'] / GIB:.1f} GiB")
+        reason = entry.get("reason", "")
+        if not entry.get("selected") and not explanations and entry.get("score") is None:
+            explanations.append(next((text for prefix, text in [
+                ("memory", "Memory pressure"), ("disk", "Disk reserve"), ("needs macos", "Requires macOS"),
+                ("needs linux", "Requires Linux"), ("needs windows", "Requires Windows"),
+                ("needs", "Platform mismatch"), ("SSH", "Unreachable"), ("CPU", "CPU busy"),
+                ("maintenance", "Maintenance"), ("lab", "Lab is busy"), ("missing", "Missing tools"),
+                ("active", "Local work active"), ("build slots", "All slots in use"),
+                ("awaiting", "Waiting for receipt"), ("thermal", "Thermal pressure")
+            ] if reason.startswith(prefix)), "Not available"))
+        forecast = entry.get("forecast") or {}
+        choices.append({"host": entry["host"], "selected": bool(entry.get("selected")),
+                        "external": disk.get("external") is True,
+                        "blockers": explanations, "finish": forecast.get("finish"),
+                        "transfer": forecast.get("transfer"), "samples": forecast.get("samples"),
+                        "scope": forecast.get("scope"), "focus": forecast.get("focus"),
+                        "rankedByTime": forecast.get("rankedByTime"), "adviser": forecast.get("adviser"),
+                        "history": forecast.get("history"), "adjustment": forecast.get("adjustment")})
+    return choices
+
+
+def task_summary(config, job):
+    spec = job.get("spec") or {}
+    choices = alternatives(spec.get("decisions") or [])
+    times = [p.get("at") for p in spec.get("phaseHistory", []) if p.get("phase") == "staging"]
+    state = job.get("state", "unknown")
+    why = ""
+    if state == "queued":
+        why = " • ".join(c["host"] + " — " + ", ".join(c["blockers"]) for c in choices if c["blockers"])
+        if (job.get("supervision") or {}).get("state") == "stale":
+            why = "Supervisor check overdue. " + why
+    if state == "lost":
+        why = "Check the original receipt before resubmitting."
+    pins = spec.get("hosts") or []
+    return {"id": job["id"], "project": Path(spec.get("project") or "Task").name,
+            "step": (spec.get("os") or "Fleet").replace("macos", "macOS") + " build",
+            "editor": editor_name(spec.get("agent")), "host": job.get("host"),
+            "pin": pins[0] if len(pins) == 1 else None, "state": state,
+            "created": job.get("created"), "updated": job.get("updated"), "started": times[0] if times else None,
+            "phase": STEPS.get(spec.get("phase"), "Working") if state in ACTIVE else state.capitalize(),
+            "supervisorLate": (job.get("supervision") or {}).get("state") == "stale",
+            "reason": why, "memory": spec.get("memory_bytes", 0), "disk": spec.get("disk_bytes", 0),
+            "sourceBytes": spec.get("source_bytes", 0), "alternatives": choices,
+            "receipt": receipt_summary(config, job) if state in ("succeeded", "failed") else None}
+
+
+def host_summary(alias, machine, snapshot, config):
+    fleet = config.get("machines", {}).get(alias, {})
+    stats = machine.get("statbar") or {}
+    memory = stats.get("memory") or {}
+    lab = machine.get("lab") or {}
+    path = machine.get("route") or {}
+    total = memory.get("totalBytes", 0)
+    headroom = min(max(int(total * .12), 1_500_000_000), 5_000_000_000)
+    reserved = [(j.get("spec") or {}) for j in snapshot["jobs"]
+                if j.get("host") == alias and j.get("state") in ACTIVE]
+    committed = sum(s.get("memory_bytes", 0) for s in reserved)
+    available = max(0, memory.get("availableBytes", 0) - headroom - committed)
+    disk = machine.get("free_disk") or 0
+    footprint = sum(s.get("disk_bytes", 0) + s.get("source_bytes", 0) *
+                    (1 if s.get("workspace") == "cold" else 2) for s in reserved)
+    floor = max(15_000_000_000, min(80_000_000_000, int((machine.get("disk_total_bytes") or 0) * .08)))
+    budget = max(0, disk - floor - footprint)
+    tools = machine.get("tools", {})
+    held = alias in (snapshot.get("maintenance") or {})
+    readings = machine.get("at", 0)
+    pressure = []
+    if not memory:
+        pressure.append("no memory reading")
+    if memory.get("pressure") in ("critical", "warning", "high"):
+        pressure.append("memory pressure")
+    if not available:
+        pressure.append("RAM reserve")
+    if not budget:
+        pressure.append("disk reserve")
+    if (stats.get("cpuPercent") or 0) > 82:
+        pressure.append("CPU busy")
+    if (stats.get("thermalState") or "").startswith(("serious", "critical")):
+        pressure.append("thermal pressure")
+    if any(f.get("id") == "starved" for f in stats.get("findings", [])):
+        pressure.append("active swapping")
+    if machine.get("activeBuildProcesses") and not reserved:
+        pressure.append("direct build")
+    if any(item.get("host") == alias for item in snapshot.get("directReservations", [])):
+        pressure.append("reserved locally")
+    if snapshot.get("degraded"):
+        pressure.append("broker disconnected")
+    editors = sorted({editor_name(e.get("harness")) for e in machine.get("agentSessions", [])})
+    return {"name": alias, "label": fleet.get("label", alias), "os": machine.get("os_family", fleet.get("os")),
+            "tools": sorted(name for name, path in tools.items() if path),
+            "online": not machine.get("offline") and bool(readings), "at": readings,
+            "local": alias == config["name"], "paused": held, "editors": editors,
+            "sessions": len(machine.get("agentSessions") or []), "totalMemory": total, "memory": available,
+            "disk": budget, "freeDisk": disk, "totalDisk": machine.get("disk_total_bytes", 0),
+            "slots": max(0, fleet.get("slots", 1) - len(reserved)), "usedSlots": len(reserved),
+            "cores": machine.get("cpu_count"), "load": (stats.get("cpuPercent") or 0) / 100,
+            "statbar": bool(stats.get("statBarVersion")), "pressure": pressure if not machine.get("offline") else [],
+            "benchmark": bool(lab.get("benchmark")), "gpuLock": bool(lab.get("gpu_lock")),
+            "route": {"kind": path.get("route", "unknown"), "ms": path.get("connectMs")},
+            "reason": "Host did not answer" if machine.get("offline") else ""}
+
+
+def project_status(config, snapshot):
+    from .editor import observed
+    return {"pulses": observed(config, snapshot), "backend": "Build Fleet", "connected": not snapshot.get("degraded"),
+            "hosts": [host_summary(a, m, snapshot, config) for a, m in snapshot["machines"].items()],
+            "tasks": [task_summary(config, j) for j in snapshot["jobs"] if j.get("spec")],
+            "at": snapshot.get("at", time.time())}

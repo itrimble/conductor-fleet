@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conductor-fleet"
+version = "0.4.0"
+description = "Place development tasks across your own machines, with local receipts and a live fleet map."
+authors = [{name = "Ian Trimble"}]
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+updates = ["cryptography==51.0.1"]
+decisions = ["numpy==2.5.5", "safetensors==0.8.0", "onnxruntime==1.32.0", "tokenizers==1.0.0"]
+
+[project.scripts]
+conductor = "conductor_fleet.cli:main"
+
+[tool.setuptools]
+packages = ["conductor_fleet"]
+
+[tool.setuptools.package-data]
+conductor_fleet = ["migrations/*.sql", "web/*"]
+
+[project.urls]
+Homepage = "https://conductor.remnantsecurity.com"
+Repository = "https://github.com/itrimble/conductor-fleet"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 116
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "S102", "S105"]

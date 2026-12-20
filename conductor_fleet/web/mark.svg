@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Conductor">
+  <path fill="#9ff9d8" d="M32 2 60 17 50 23 32 13 14 23 4 17Z"/>
+  <path fill="#5dd6bd" d="M4 17 14 23 14 42 32 52 32 63 4 48Z"/>
+  <path fill="#49a4b0" d="M32 52 50 42 60 48 32 63Z"/>
+  <path fill="#87e7d3" d="M32 21 43 27 32 33 21 27Z"/>
+  <path fill="#5dd6bd" d="M21 27 32 33 32 45 21 39Z"/>
+  <path fill="#49a4b0" d="M32 33 43 27 43 39 32 45Z"/>
+  <path fill="#ffb378" d="M54 26 61 30 61 38 54 42 47 38 47 30Z"/>
+</svg>
