@@ -110,7 +110,9 @@ def local(config, requires=(), drives=None):
     then = cpu_sample()
     stats = statbar()
     drives = drives if drives is not None else storage.volumes(config)
-    working = storage.choose(drives, 1)
+    # A single job can use the largest eligible drive. The worker still prefers
+    # scratch for jobs that fit there, after it knows their exact size.
+    working = max(storage.working_volumes(drives), key=lambda r: r["available"], default=None)
     total, available = memory()
     reserve = min(6 * GIB, max(1536 * 1024**2, int(.14 * total)))
     usable = max(0, available - reserve)

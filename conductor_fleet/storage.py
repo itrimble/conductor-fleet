@@ -81,13 +81,17 @@ def volumes(config):
     return rows
 
 
-def choose(rows, size):
+def working_volumes(rows):
     """Independent scratch is usable only with space for OS overhead."""
     system = next(r for r in rows if r["role"] == "system")
     if not system["online"] or system["free"] < min(10 * GIB, system["reserve"]):
-        return None
-    options = [r for r in rows if r["role"] in ("scratch", "system") and r["online"]
-               and r["writable"] and r["available"] >= size and not r.get("duplicate")]
+        return []
+    return [r for r in rows if r["role"] in ("scratch", "system") and r["online"]
+            and r["writable"] and r["available"] > 0 and not r.get("duplicate")]
+
+
+def choose(rows, size):
+    options = (r for r in working_volumes(rows) if r["available"] >= size)
     return max(options, key=lambda r: (r["role"] == "scratch", r["available"]), default=None)
 
 

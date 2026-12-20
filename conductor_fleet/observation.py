@@ -64,15 +64,22 @@ def other_end(root, config, inventories):
     return ""
 
 
-def guard_all(config, root):
-    reason = connections.guard(root, connections.sessions(), config)
+def sync_snapshot(config):
+    """Read the controllers once per admission pass, even for a long queue."""
+    controllers = config.get("syncControllers", [])
+    data = []
+    if controllers:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tails = connections.tailnet()
+            data = list(pool.map(lambda a: peer_inventory(a, config, tails), controllers))
+    return connections.sessions(), data
+
+
+def guard_all(config, root, snapshot=None):
+    local, data = snapshot if snapshot is not None else sync_snapshot(config)
+    reason = connections.guard(root, local, config)
     if reason:
         return reason
-    if not config.get("syncControllers"):
-        return ""
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        tails = connections.tailnet()
-        data = list(pool.map(lambda a: peer_inventory(a, config, tails), config["syncControllers"]))
     for row in data:
         if not row.get("online") or not row.get("sync", {}).get("available"):
             scope = config.get("controllerProjects", {}).get(row["name"])

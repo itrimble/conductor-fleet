@@ -123,6 +123,53 @@ class Scratch(unittest.TestCase):
         self.assertFalse((self.root / "answer").exists())
         self.assertEqual((self.base / "results" / row["id"] / "answer").read_text(), "VERIFIED")
 
+    def test_scratch_preference_does_not_hide_larger_system_capacity(self):
+        system = dict(name="System", role="system", free=140 * GIB, reserve=50 * GIB,
+                      available=90 * GIB, writable=True, online=True)
+        scratch = dict(system, name="Fast", role="scratch", available=GIB)
+        drives = [system, scratch, dict(system, role="archive", available=500 * GIB),
+                  dict(scratch, writable=False, available=400 * GIB),
+                  dict(scratch, duplicate=True, available=300 * GIB)]
+        with patch.object(probes, "statbar", return_value={}):
+            self.assertEqual(probes.local(self.config, drives=drives)["disk"], 90 * GIB)
+            self.assertEqual(storage.choose(drives, GIB), scratch)
+            self.assertEqual(storage.choose(drives, 5 * GIB), system)
+            self.assertIsNone(storage.choose(drives, 91 * GIB))
+            system["free"] = 2 * GIB
+            self.assertEqual(probes.local(self.config, drives=drives)["disk"], 0)
+
+    def test_remote_conflict_after_queueing_blocks_until_current(self):
+        from contextlib import closing
+        from conductor_fleet import connections, store
+
+        config = {**self.config, "syncControllers": ["mini"]}
+        local = dict(name="local", online=True, at=time.time(), disk=10 * GIB,
+                     memory=2 * GIB, slots=2, os="linux", tools=[])
+        session = dict(name="sync", mode="two-way-safe", projects=["hello"],
+                       peer="local", state="current")
+        report = dict(name="mini", online=True, sync=dict(available=True, items=[session]))
+        with closing(store.connect()) as db, patch.object(
+            connections, "sessions", return_value={"available": True, "items": []}
+        ), patch.object(connections, "tailnet", return_value={}), patch.object(
+            observation, "peer_inventory", return_value=report
+        ) as inventory, patch.object(coordinator, "hosts", return_value=[local]), patch.object(
+            storage, "workspace", return_value=private(self.base / "snapshots")
+        ):
+            ids = [coordinator.submit(db, config, self.root, self.spec, ["input"], key=k)
+                   for k in ("first", "second")]
+            inventory.reset_mock()
+            session["state"] = "conflict"
+            self.assertEqual(coordinator.tick(db, config), [])
+            self.assertEqual(inventory.call_count, 1)
+            for task in ids:
+                self.assertIn("conflict", store.task(db, task)["reason"])
+            report["online"] = False
+            self.assertEqual(coordinator.tick(db, config), [])
+            self.assertIn("unavailable", store.task(db, ids[0])["reason"])
+            report["online"] = True
+            session["state"] = "current"
+            self.assertEqual(len(coordinator.tick(db, config)), 2)
+
     def test_remote_controller_conflict(self):
         report = [{"name": "mini", "sync": {"items": [
             {"name": "session", "mode": "two-way-safe", "projects": ["hello"], "peer": "local",

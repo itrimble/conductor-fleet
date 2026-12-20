@@ -74,7 +74,7 @@ def submit(db, config, root, spec, extras=(), key=None):
         snapshot, location = projects.capture(root, extras, base)
         if snapshot != source:
             raise ValueError("Project changed. Review the source and resubmit.")
-        blocked = connections.guard(root, connections.sessions(), config)
+        blocked = guard_all(config, root)
         if blocked:
             raise ValueError(blocked)
         meta = {**spec, "snapshot": str(location), "files": source["files"], "source_bytes": source["size"],
@@ -206,11 +206,12 @@ def tick(db, config, only=None):
         return []
     tasks = [store.task(db, i) for i in ids[:128]]
     requires = sorted({tool for row in tasks for tool in row["spec"]["requires"]})
+    from .observation import guard_all, sync_snapshot
     candidates = hosts(config, requires)
-    sync = connections.sessions()
+    sync = sync_snapshot(config)
     admitted = []
     for row in tasks:
-        why = connections.guard(Path(row["root"]), sync, config)
+        why = guard_all(config, Path(row["root"]), sync)
         picked = store.reserve(db, row["id"], candidates, why)
         if picked:
             admitted.append(picked)
