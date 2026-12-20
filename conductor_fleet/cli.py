@@ -92,6 +92,11 @@ def parser():
     sync.add_argument("peer")
     sync.add_argument("destination")
     sync.add_argument("--apply", action="store_true")
+    commands.add_parser("editors", help="List local editor connection settings")
+    connect = commands.add_parser("connect-editor", help="Preview or change a local editor connection")
+    connect.add_argument("name", choices=("codex", "claude", "cursor", "opencode", "vscode"))
+    connect.add_argument("--remove", action="store_true", help="Remove only this installation’s connection")
+    connect.add_argument("--apply", action="store_true", help="Save the change to existing editor settings")
     pulse = commands.add_parser("editor", help="Report a participating editor without its prompts")
     pulse.add_argument("name")
     pulse.add_argument("project", type=Path)
@@ -102,6 +107,8 @@ def parser():
     restore = commands.add_parser("restore", help="Restore a verified archive object to a new path")
     restore.add_argument("digest")
     restore.add_argument("destination", type=Path)
+    measure = commands.add_parser("estimate", help="Check a folder’s disk use and likely free space without moving it")
+    measure.add_argument("path", type=Path)
     prepare = commands.add_parser("prepare", help="Forecast storage needs and review eligible copies")
     prepare.add_argument("--apply", action="store_true")
     commands.add_parser("moves", help="List verified local moves and restore keys")
@@ -244,10 +251,22 @@ def process(args, config):
         from . import recipes
         show(recipes.listing(config))
         return 0
+    if action in ("editors", "connect-editor"):
+        from . import registration
+        if action == "editors":
+            show(registration.listing())
+        else:
+            show({"applied": args.apply, "action": "disconnect" if args.remove else "connect",
+                  "client": registration.update(args.name, args.remove, args.apply)})
+        return 0
+    if action == "estimate":
+        from . import reclaim
+        show(reclaim.folder(args.path))
+        return 0
     if action == "setup":
         return setup(args, config)
     if action in ("prepare", "restore-job", "restore-folder", "manage-folder", "moves"):
-        from . import offload, retention, spaceview
+        from . import offload, reclaim, retention, spaceview
         if action == "restore-job":
             show(retention.restore_job(config, args.id, args.destination))
         if action == "restore-folder":
@@ -260,6 +279,7 @@ def process(args, config):
             if not source.is_dir() or source.resolve() != source:
                 raise ValueError("Choose a physical build directory")
             spaceview.folder_guard(config, observation.snapshot(config), source)
+            estimate = reclaim.folder(source)
             if args.apply:
                 with retention.locked(private(home()) / "settings.lock", create=True):
                     updated = load()
@@ -268,7 +288,7 @@ def process(args, config):
                         folders.append(item)
                     put_json(home()/"backups"/f"settings-{time.time_ns()}.json", config)
                     put_json(home()/"settings.json", updated)
-            show({"saved": args.apply, "id": key, **item})
+            show({"saved": args.apply, "id": key, "estimate": estimate, **item})
         if action == "prepare":
             show(spaceview.sweep(config, lambda: observation.snapshot(config), apply=args.apply))
         return 0

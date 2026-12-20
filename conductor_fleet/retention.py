@@ -21,7 +21,7 @@ import tempfile
 import time
 import zipfile
 
-from . import storage, store
+from . import reclaim, storage, store
 from .settings import GIB, home, private, put_json
 
 DAY = 86400
@@ -257,13 +257,13 @@ def restore_job(config, identity, to):
 
 
 def protected(config, view):
-    if not view.get("connected") or time.time()-view["at"] > 90:
+    if not view.get("connected") or not -5 <= time.time()-view["at"] <= 90:
         raise ValueError("A current queue reading is required")
     if set(config.get("syncControllers", [])) - set(view["controllers"]) or view["unavailable"]:
         raise ValueError("Could not verify the project copies")
     if config.get("requireLocalSync") and config["name"] not in view["controllers"]:
         raise ValueError("Local sync evidence unavailable")
-    if time.time() - (view.get("inventoryAt") or 0) > 90:
+    if not -5 <= time.time() - (view.get("inventoryAt") or 0) <= 90:
         raise ValueError("Sync evidence is old")
     blocked = {p.casefold() for s in view["sync"] if s["state"] != "current" for p in s["projects"]}
     if blocked.intersection({"project", "projects", ""}):
@@ -303,13 +303,16 @@ def external(config, needed):
     raise ValueError("Connect a separate working drive to stage the archive")
 
 
-def archive_job(config, identity, cutoff, initial, refresh):
+def archive_job(config, identity, cutoff, initial, refresh, target_free=0):
     policy = config["housekeeping"]
     root, request, receipt, declarations, before = eligible(config, identity, cutoff, protected(config, initial))
     dest = index_path(identity)
     if dest.exists() or dest.is_symlink():
         raise ValueError("Already archived or needs review")
-    size = sum(row[1] for row in before[0].values())
+    measurement = reclaim.declared(root, before)
+    if measurement["lowReturn"]:
+        raise ValueError("Too little would be freed")
+    size = measurement["bytes"]
     with locked(request / "service.lock"), tempfile.TemporaryDirectory(dir=external(config, size)) as tmp:
         if visible_use(root) or not metadata_safe(root):
             raise ValueError("Open files or special metadata")
@@ -323,8 +326,13 @@ def archive_job(config, identity, cutoff, initial, refresh):
         final = eligible(config, identity, cutoff, protected(config, current))
         if final != (root, request, receipt, declarations, before) or visible_use(root) or not metadata_safe(root):
             raise ValueError("Evidence changed while archiving")
+        if target_free and shutil.disk_usage(root).free >= target_free:
+            raise ValueError("Free space target already reached")
+        if reclaim.declared(root, before)["lowReturn"]:
+            raise ValueError("The result no longer frees enough space")
         # Persist a local restore record before freeing any verified bytes.
         record = {**saved, "id": identity, "outputs": len(before[0]), "bytes": size, "state": "copied",
+                  "estimatedFreeBytes": measurement["estimatedFreeBytes"], "approximate": measurement["approximate"],
                   "before": shutil.disk_usage(root).free}
         with closing(store.connect()) as db:
             store.archive_receipt(db, saved)
@@ -359,16 +367,16 @@ def archive_job(config, identity, cutoff, initial, refresh):
     return record
 
 
-def prepare(config, view, apply=False, refresh=None, limit=4):
+def prepare(config, view, apply=False, refresh=None, limit=4, projection=None):
     policy = config.get("housekeeping", {})
     if config.get("backend") != "buildctl" or not config.get("results"):
         raise ValueError("No local broker result store is configured")
     if apply and (not policy.get("automatic") or not policy.get("archive") or not refresh):
         raise ValueError("Archive policy is not enabled")
     target = next(v for v in view["volumes"] if v["host"] == config["name"] and v["role"] == "system")
-    if not target["online"] or time.time()-target["at"] > 90:
+    if not target["online"] or not -5 <= time.time()-target["at"] <= 90:
         raise ValueError("A current system disk reading is required")
-    projection = forecast(target, view["tasks"], config["name"])
+    projection = projection or forecast(target, view["tasks"], config["name"])
     result = {"preview": not apply, "before": target["free"], "target": projection["target"],
               "eligible": 0, "planned": 0, "moved": [], "skipped": 0}
     if not projection["gap"]:
@@ -386,32 +394,34 @@ def prepare(config, view, apply=False, refresh=None, limit=4):
         if not ID.fullmatch(item.name) or item.is_symlink() or not (item / "source").is_dir():
             continue
         try:
-            _, _, _, _, meta = eligible(config, item.name, cutoff, deny)
-            entries.append((sum(row[1] for row in meta[0].values()), item.name))
+            folder, _, _, _, meta = eligible(config, item.name, cutoff, deny)
+            row = reclaim.declared(folder, meta)
+            if reclaim.include(result, row):
+                entries.append((reclaim.priority(row), item.name))
         except (OSError, ValueError, KeyError, TypeError):
             result["skipped"] += 1
-    result.update(planned=sum(size for size, _ in entries), eligible=len(entries))
+    result.setdefault("estimatedFreeBytes", 0)
     if not apply:
         return result
     with locked(home() / "prepare.lock", create=True):
         free = shutil.disk_usage(root).free
         if free >= result["target"]:
             return result
-        for size, name in sorted(entries, reverse=True):
+        for (expected, _), name in sorted(entries, reverse=True):
+            free = shutil.disk_usage(root).free
             if len(result["moved"]) >= min(128, limit) or free >= result["target"]:
                 break
             try:
-                record = archive_job(config, name, cutoff, refresh(), refresh)
+                record = archive_job(config, name, cutoff, refresh(), refresh, result["target"])
             except (OSError, KeyError, ValueError, TypeError, RuntimeError, zipfile.BadZipFile,
                     sqlite3.Error, subprocess.SubprocessError):
                 result["skipped"] += 1
                 continue
             result["moved"].append({"id": name, "bytes": record["bytes"]})
             current = shutil.disk_usage(root).free
-            if size >= 64*1024**2 and current - free < size*.1:
+            if expected >= reclaim.LARGE and current - free < expected*.1:
                 result["holdUntil"] = time.time()+DAY
                 break
-            free = current
         result["after"] = shutil.disk_usage(root).free
         put_json(home() / "last-prepare.json", result)
     return result

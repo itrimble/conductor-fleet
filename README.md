@@ -65,7 +65,24 @@ Use the same SSH alias as the worker's name. Conductor uses your SSH configurati
 
 ## Connect an editor
 
-Use a local stdio MCP server with `conductor` as the program. For example, a client that starts servers inside your project can use this entry.
+In Settings, open **Connect editors**. Choose Codex, Claude Code, Cursor, OpenCode or VS Code and reopen that editor. A configured entry means the settings are saved. The app shows **Connected** when the editor reports an enrolled project. **Observed** means the fleet saw activity without a direct connection.
+
+![The Connect editors dialog showing a live Codex connection and VS Code waiting for a connection.](assets/editors.png)
+
+*Conductor on December 20, 2026 at 2:17 a.m. Central. I connected a temporary Codex profile to the local server and saved a VS Code entry. The two rows show the difference between an active connection and a saved setting.*
+
+You can also list the local settings and preview a change in the terminal.
+
+```sh
+conductor editors
+conductor connect-editor codex
+conductor connect-editor codex --apply
+conductor connect-editor codex --remove --apply
+```
+
+The installer changes only its own entry in an existing local configuration. It leaves links, duplicate keys, commented JSON, another installation's entry and unsupported layouts alone. It doesn't start or stop editors. Use the packaged app, the Python archive, or an installed virtual environment. Keep the executable in its permanent location so the entry survives upgrades.
+
+For manual setup use a local stdio MCP server with `conductor` as the program. A client that starts servers inside your project can use this entry.
 
 ```json
 {
@@ -78,7 +95,9 @@ Use a local stdio MCP server with `conductor` as the program. For example, a cli
 }
 ```
 
-Change the editor name and supply an absolute project path if the client starts elsewhere. The editor can ask for status, project folders, placement previews and explanations. Its connection expires after 90 seconds without a heartbeat. For a build, run `conductor run` in an editor task or terminal. The MCP tools are read-only.
+Change the editor name as needed. Leave out `--project` to use the launch folder and listen for local workspace roots in clients that support them. An explicit path takes precedence. Conductor checks up to 16 roots against the enrolled project directories. A connection expires after 90 seconds without a heartbeat.
+
+Ask the editor to call `fleet_workspace` to see who else has your project open, which work is waiting, any sync issues and the local disk shortfall. The connection shares project names and editor activity with the fleet. It doesn't send prompts, command lines or source files. The other tools read fleet status, list projects, preview placement and explain a receipt. To start a build, run `conductor run` in an editor task or terminal. All MCP tools are read-only.
 
 ### When several editors use the same broker
 
@@ -89,6 +108,7 @@ In an existing Build Fleet installation on macOS or Linux, a busy SSH server can
 - **Working drive.** Use `conductor setup --scratch /path/to/mounted-drive --apply` to give builds their own space. Conductor checks the system drive separately.
 - **File server.** Mount your share and use `conductor setup --archive /path/to/mounted-share --apply`. Try `conductor archive path/to/result.zip` and `conductor restore DIGEST path/to/new-file.zip`. The app reads back the stored object before accepting it.
 - **Storage care.** Automatic cleanup starts off. See the forecast with `conductor prepare`. Enable individual actions under **Manage storage in the Storage view**. Only eligible completed copies can be retired. Archived outputs have a minimum age of seven days. On macOS, `manage-folder` lets you nominate a specific idle build folder for relocation. Its original path becomes a link and needs the drive attached. Use `conductor moves` and `restore-folder` or `restore-job` for recovery.
+- **What a move can recover.** Run `conductor estimate path/to/build` for a read-only estimate. On macOS, Conductor asks the file system how many bytes belong to each file alone. On other file systems the estimate may include shared blocks. Automatic care skips hard links, zero-gain copies and folders of at least 64 MiB that would release less than a tenth of their size. It checks the free space again before removing an archived result. Other writes and snapshots can change the final number.
 - **Sync.** The Network view shows Mutagen's status and unresolved conflicts. Preview `conductor sync PROJECT PEER DESTINATION` before using `--apply`. Connect one project at a time. Conductor doesn't choose a winning edit for you.
 
 ## Local AI and optional cloud work

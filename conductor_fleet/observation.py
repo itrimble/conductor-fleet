@@ -9,7 +9,7 @@ import time
 from . import broker, connections, coordinator, planning, probes, store
 from .settings import load
 
-OPEN = ("queued", "reserved", "running", "uncertain", "lost", "cancelling")
+OPEN = ("queued", "reserved", "staging", "running", "collecting", "uncertain", "lost", "cancelling")
 MAX_AGE = 90
 SAFE_PRESSURE = {"RAM reserve", "memory pressure", "disk reserve", "working drive reserve",
                  "thermal pressure", "CPU pressure", "CPU busy", "active swapping", "storage integrity review",

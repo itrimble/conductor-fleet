@@ -11,6 +11,7 @@ from .settings import check_name, home, paths, private, put_json
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOLS = {
+    "fleet_workspace": ("Show open projects, editors, blocking work, sync issues and the local disk shortfall.", {}),
     "fleet_status": ("Show available machines, capacity, sync status and queued work.", {}),
     "fleet_projects": ("Find projects and the machines that have a matching folder name.", {}),
     "fleet_explain": ("Explain a job's placement and receipt without returning its command or log.",
@@ -64,10 +65,36 @@ def validate(args, fields):
                 check_name(tool)
 
 
-def invoke(name, args, view):
+def workspace_status(view, identities):
+    """Describe the open projects without returning paths, prompts, or command lines."""
+    from . import spaceview
+    entries = []
+    local = view["local"]
+    missing = set(view.get("unavailable", ()))
+    for project in view["projects"]:
+        if not project.get("local") or project["id"] not in identities:
+            continue
+        name = project["name"]
+        work = [t for t in view["tasks"] if t.get("project") == name and t["state"] in observation.OPEN]
+        editors_here = [e for e in view.get("editors", ()) if e.get("name") == name]
+        sessions = [s for s in view["sync"] if name in s.get("projects", ()) and s["state"] != "current"]
+        entries.append({
+            "project": name,
+            "hosts": project["hosts"],
+            "editors": [{k: e.get(k) for k in ("editor", "host", "source")} for e in editors_here],
+            "syncIssues": [{k: s.get(k) for k in ("owner", "peer", "state", "conflicts")} for s in sessions],
+            "work": [{k: t.get(k) for k in ("id", "state", "host", "editor", "reason")} for t in work]})
+    forecast = spaceview.decisions({"name": local}, view)
+    return {"connected": view["connected"], "at": view["at"], "projects": entries,
+            "unavailable": sorted(missing), "localDiskShortfallBytes": forecast.get("gap")}
+
+
+def invoke(name, args, view, identities=()):
     if name not in TOOLS:
         raise ValueError("Unknown tool")
     validate(args, TOOLS[name][1])
+    if name == "fleet_workspace":
+        return workspace_status(view, identities)
     if name == "fleet_projects":
         return {"folders": view["projects"], "unavailable": view["unavailable"]}
     if name == "fleet_status":
@@ -85,7 +112,7 @@ def invoke(name, args, view):
     return item
 
 
-def reply(message, snapshot):
+def reply(message, snapshot, identities=()):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
     if "id" not in message:
@@ -111,7 +138,7 @@ def reply(message, snapshot):
         try:
             name, args = params["name"], params.get("arguments", {})
             validate(args, TOOLS[name][1])
-            payload = invoke(name, args, snapshot())
+            payload = invoke(name, args, snapshot(), identities)
             body, failed = json.dumps(payload, allow_nan=False), False
         except (KeyError, ValueError, TypeError):
             body, failed = "Invalid request or no matching fleet data", True
@@ -194,39 +221,116 @@ def join(config, label, path):
     raise ValueError("Open an enrolled project to connect this editor")
 
 
-def serve(config, label=None, path=None):
-    if label:
-        project = path or Path.cwd()
-        join(config, label, project)
-        stop = threading.Event()
+class Workspace:
+    """Use the launch folder or the client's current MCP workspace roots."""
+    def __init__(self, config, label, path):
+        self.config = config
+        self.label = check_name(label)
+        self.explicit = path is not None
+        self.offered = False
+        self.ticket = None
+        self.counter = 0
+        if path is not None:
+            self.identities = {join(config, label, path)["id"]}
+            self.current = (path,)
+        else:
+            self.set_roots([Path.cwd()])
 
-        def beat():
-            while not stop.wait(30):
-                try:
-                    join(config, label, project)
-                except (ValueError, OSError):
-                    break
-        threading.Thread(target=beat, daemon=True).start()
+    def set_roots(self, roots):
+        accepted = {}
+        for path in roots[:16]:
+            if path is None or path in accepted.values():
+                continue
+            try:
+                item = join(self.config, self.label, path)
+                accepted[item["id"]] = path
+            except (OSError, ValueError, RuntimeError):
+                continue
+        self.identities = set(accepted)
+        self.current = tuple(accepted.values())
+
+    def uri(self, value):
+        from urllib.parse import urlsplit
+        from urllib.request import url2pathname
+        if not isinstance(value, str) or len(value) > 4096:
+            return None
         try:
-            return _serve(config)
-        finally:
-            stop.set()
-    return _serve(config)
+            parts = urlsplit(value)
+            if (parts.scheme != "file" or parts.netloc not in ("", "localhost")
+                    or parts.fragment or parts.query):
+                return None
+            raw = url2pathname(parts.path)
+            if raw.startswith(("//", "\\\\")) or "\x00" in raw:
+                return None
+            path = Path(raw)
+        except (ValueError, OSError):
+            return None
+        if (path.is_absolute() and ".." not in path.parts
+                and any(path.is_relative_to(root) and path != root for root in paths(self.config))):
+            return path
+        return None
+
+    def accept(self, message):
+        if not isinstance(message, dict) or self.explicit or message.get("jsonrpc") != "2.0":
+            return False
+        method = message.get("method")
+        if not method and self.ticket and message.get("id") == self.ticket:
+            self.ticket = None
+            result = message.get("result")
+            if isinstance(result, dict) and isinstance(result.get("roots"), list):
+                self.set_roots([self.uri(item.get("uri")) for item in result["roots"][:16] if isinstance(item, dict)])
+            return True
+        if method == "initialize":
+            params = message.get("params")
+            capabilities = params.get("capabilities") if isinstance(params, dict) else None
+            self.offered = isinstance(capabilities, dict) and isinstance(capabilities.get("roots"), dict)
+        if self.offered and method in ("notifications/initialized", "notifications/roots/list_changed"):
+            self.counter += 1
+            self.ticket = f"workspace-{self.counter}"
+            print(json.dumps({"jsonrpc":"2.0", "id":self.ticket, "method":"roots/list"}), flush=True)
+        return False
+
+    def beat(self, stop):
+        while not stop.wait(30):
+            for project in self.current:
+                try:
+                    join(self.config, self.label, project)
+                except (ValueError, OSError, RuntimeError):
+                    continue
 
 
-def _serve(config):
+def serve(config, label=None, path=None):
+    workspace = Workspace(config, label, path) if label else None
+    stop = threading.Event()
+    if workspace:
+        threading.Thread(target=workspace.beat, args=(stop,), daemon=True).start()
+    try:
+        return _serve(config, workspace)
+    finally:
+        stop.set()
+
+
+def _serve(config, workspace=None):
     cache, last = None, 0
+
     def read():
         nonlocal cache, last
         if cache is None or time.monotonic() - last > 15:
             cache = observation.snapshot(config)
             last = time.monotonic()
         return cache
+
     for line in sys.stdin:
         try:
             if len(line) > 65536:
                 raise ValueError("Message too large")
-            answer = reply(json.loads(line), read)
+            message = json.loads(line)
+            if workspace and workspace.accept(message):
+                cache = None
+                continue
+            if isinstance(message, dict) and "method" not in message and ("result" in message or "error" in message):
+                continue
+            answer = reply(message, read, workspace.identities if workspace else ())
         except (ValueError, RecursionError):
             answer = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if answer is not None:

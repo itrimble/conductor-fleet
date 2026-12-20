@@ -10,9 +10,7 @@ export function connections(s){
       <strong>${e(x.name)}</strong><span>${e(x.editor)} · ${e(label(s,x.host))}</span>
       <small>${x.source==="connected"?"Connected":"Observed"}</small></button>`).join("");
   return (list||empty("No active editor connections."))+
-    `<p class="explain">To connect an editor, add a local stdio MCP server. Start it inside the project with your editor’s name.</p>
-    <code class="sample">conductor mcp --editor codex --project .</code>
-    <p class="explain">The editor can check capacity and read receipts. It can’t run commands over MCP.</p>`;
+    '<button class="secondary" id="editor-links">Connect editors</button>';
 }
 
 export function taskList(s,project){

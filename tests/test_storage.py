@@ -103,6 +103,10 @@ class Result(unittest.TestCase):
                 stale = {**self.view, "tasks":[{"project":"test","id":self.job,"state":"running"}]}
                 space.archive_job(self.c,self.job,self.cutoff,self.view,lambda:stale)
             self.assertTrue(self.old.is_file())
+            with self.assertRaisesRegex(ValueError,"target already reached"):
+                space.archive_job(self.c,self.job,self.cutoff,self.view,lambda:self.view,target_free=1)
+            self.assertTrue(self.old.is_file())
+            self.assertFalse(space.index_path(self.job).exists())
             record = space.archive_job(self.c,self.job,self.cutoff,self.view,lambda:self.view)
             self.assertFalse(self.out.exists())
             self.assertTrue((self.out.parent / "receipt.json").exists())

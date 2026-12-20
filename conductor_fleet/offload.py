@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import retention, storage
+from . import reclaim, retention, storage
 from .settings import GIB, home, private, put_json
 
 
@@ -194,6 +194,9 @@ def relocate(config, item, guard, force=False):
             raise ValueError("Open file or directory")
         flags, copied_flags = {}, {}
         stamps, digest, size = inspect(source, cutoff=cutoff, quarantine=flags)
+        measurement = reclaim.folder(source)
+        if measurement["lowReturn"] or measurement["bytes"] != size:
+            raise ValueError("Folder changed or would free too little space")
         if not size or row["available"] < size + GIB:
             raise ValueError("No spare space for a verified copy")
         if not dest.exists():
@@ -211,12 +214,15 @@ def relocate(config, item, guard, force=False):
             raise ValueError("Build in use")
         if inspect(source, True)[0] != stamps or inspect(dest, True)[0] != other:
             raise ValueError("Files changed while copying")
+        if reclaim.folder(source)["lowReturn"]:
+            raise ValueError("The build no longer frees enough space")
         staging = source.parent / (".conductor-" + key)
         if staging.exists() or staging.is_symlink():
             raise ValueError("A previous operation needs review")
         record = {"state": "verified", "key": key, "source": str(source), "destination": str(dest),
                   "verifiedAt": time.time(), "digest": digest, "bytes": size, "entries": len(stamps),
                   "quarantine": restamped, "metadataRule": 1,
+                  "estimatedFreeBytes": measurement["estimatedFreeBytes"], "approximate": measurement["approximate"],
                   "before": shutil.disk_usage(source).free}
         put_json(receipt, record)
         if retention.read(receipt) != record:

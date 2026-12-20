@@ -49,11 +49,23 @@ class WindowChecks(unittest.TestCase):
 
     def test_private_presentation_is_readonly(self):
         url = self.local()
-        for route in ("submit","storage-policy","accounts","apply-update"):
+        for route in ("submit","storage-policy","accounts","editor-links","apply-update"):
             self.assertEqual(self.post(url,route,{"version":"1.0.0"})[0],403,route)
         self.assertEqual(self.post(url,"plan",{},origin="https://example.org")[0],403)
         with urllib.request.urlopen(url+"tasks.js",timeout=3) as response:
             self.assertIn(b"taskList",response.read())
+
+    def test_only_local_editor_names_and_flags_are_accepted(self):
+        url = self.local(privacy=False)
+        with patch("conductor_fleet.registration.update") as change, \
+             patch("conductor_fleet.registration.listing",return_value=[]) as listing:
+            self.assertEqual(self.post(url,"editor-links",{}),(200,{"clients":[]}))
+            for data in [{"path":"secret"},{"editor":"codex","remove":1},{"editor":"codex","remove":False,"x":1}]:
+                self.assertEqual(self.post(url,"editor-links",data)[0],400)
+            change.assert_not_called()
+            self.assertEqual(self.post(url,"editor-links",{"editor":"codex","remove":False})[0],200)
+            change.assert_called_once_with("codex",False,apply=True)
+            self.assertEqual(listing.call_count,2)
 
     def test_browser_cannot_choose_a_package_or_switch_versions(self):
         url = self.local(False)

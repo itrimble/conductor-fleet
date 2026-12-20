@@ -187,6 +187,7 @@ async function refresh(){
     nextRefresh=setTimeout(refresh,document.hidden?6500:2000);
   }
   render();
+  updateConnections();
 }
 function openPlan(){
   const local=state.projects.filter(p=>p.local).sort((a,b)=>a.name.localeCompare(b.name));
@@ -279,6 +280,88 @@ function setupAccess(){
   };
 }
 
+const disconnecting=new Set();
+function updateConnections(){
+  for(const label of document.querySelectorAll("#editor-list [data-profile]")){
+    const {profile,saved}=label.dataset;
+    const recent=(state?.editors||[]).filter(item=>item.local&&item.editor===profile&&
+      item.at>Date.now()/1000-90&&item.at<=Date.now()/1000+5&&!stale);
+    const connected=recent.some(item=>item.source==="connected");
+    const waiting=recent.length?"Observed":"Waiting";
+    label.classList.toggle("linked",connected);
+    if(!connected&&!stale)disconnecting.delete(profile);
+    const removed=disconnecting.has(profile);
+    const note=$("editor-note");
+    if(note?.dataset.follow===profile&&!stale){
+      if(saved==="available"&&!connected){
+        note.textContent=profile+" entry removed.";
+        delete note.dataset.follow;
+      }else if(saved==="configured"&&connected){
+        note.textContent=profile+" is connected.";
+        delete note.dataset.follow;
+      }
+    }
+    if(connected&&saved==="configured")label.textContent="Connected";
+    else if(connected&&removed)label.textContent="Connected · Reopen to disconnect";
+    else if(connected&&saved==="available")label.textContent="Connected · Manual setup";
+    else if(connected)label.textContent="Connected · "+label.dataset.default;
+    else label.textContent=saved==="configured"?"Configured · "+waiting:label.dataset.default;
+    const button=label.closest(".connection").querySelector("button");
+    if(button&&saved==="available"){
+      button.textContent=connected?(removed?"Reconnect":"Save setup"):"Connect";
+      button.setAttribute("aria-label",button.textContent+" "+profile);
+    }
+  }
+}
+async function manageEditors(){
+  modal("Connect editors",`<p class="explain link-lead">Choose which editors can read fleet status and receipts. Connected editors share project names with the fleet. The connection doesn’t send prompts.</p>
+    <p class="explain">Conductor adds or removes a read-only MCP server in local settings. Reopen the editor to apply changes.</p>
+    <div id="editor-list"></div><p class="explain" role="status" id="editor-note"></p>
+    <button class="text-link" id="reload-links" hidden>Recheck settings</button>
+    <details><summary>Manual setup</summary>
+      <p class="explain">For other editors, add a local stdio server. Launch it in the project or supply an absolute project path.</p>
+      <code class="sample">conductor mcp --editor codex --project .</code></details>`);
+  const list=$("editor-list"), note=$("editor-note"), retry=$("reload-links");
+  retry.onclick=()=>save();
+  const states={configured:"Configured",available:"Ready to connect",absent:"No local settings found",review:"Review existing settings"};
+  async function save(client){
+    const remove=client?.state==="configured";
+    const data=client?{editor:client.id,remove}:{};
+    list.querySelectorAll("button").forEach(b=>b.disabled=true);
+    retry.hidden=true;
+    delete note.dataset.follow;
+    note.classList.remove("attention");
+    note.textContent=client?"Updating "+client.name+"…":"Checking local settings…";
+    try{
+      const {clients}=await api("editor-links",data);
+      if(!list.isConnected)return;
+      list.innerHTML=clients.map(c=>{
+        const action=c.state==="configured"?"Disconnect":c.state==="available"?"Connect":"";
+        const button=action?`<button class="text-link" data-client="${e(c.id)}" aria-label="${action} ${e(c.name)}">${action}</button>`:"";
+        return `<div class="connection"><strong>${e(c.name)}</strong><span data-profile="${e(c.name)}" data-saved="${e(c.state)}" data-default="${e(states[c.state])}"></span><small>${button}</small></div>`;
+      }).join("");
+      if(client){
+        if(remove)disconnecting.add(client.name);
+        else disconnecting.delete(client.name);
+      }
+      note.textContent=client?"Reopen "+client.name+" to "+(remove?"disconnect.":"start the connection."):"";
+      if(client)note.dataset.follow=client.name;
+      updateConnections();
+      for(const button of list.querySelectorAll("button")){
+        const item=clients.find(c=>c.id===button.dataset.client);
+        button.onclick=()=>save(item);
+        if(client?.id===item.id)button.focus({preventScroll:true});
+      }
+    }catch{
+      if(!list.isConnected)return;
+      note.textContent="Couldn’t confirm the change. Recheck the saved settings before trying again.";
+      note.classList.add("attention");
+      retry.hidden=false;
+      if($("details").open)retry.focus();
+    }
+  }
+  await save();
+}
 function settings(){
   const s=state;
   modal("Conductor",row("Version",s.version)+row("Scheduler",s.backend)+row("This computer",label(s,s.local))+
@@ -329,6 +412,7 @@ function pick(event){
   const data=button.dataset;
   if(!state)return;
   if(button.id==="settings")settings();
+  if(button.id==="editor-links"&&!state.privacy)manageEditors();
   if(data.openEditor){$("details").close();focusProject(data.openEditor)}
   if(data.reviewTask&&!state.privacy){
     const task=state.saved?.find(t=>t.id===data.reviewTask&&t.project===$("project").value);

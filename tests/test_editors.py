@@ -40,6 +40,64 @@ class EditorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor.join(self.cfg, "codex", self.base)
 
+    def test_multi_root_request_tracks_only_local_registered_projects(self):
+        second = self.root/"A new project"
+        nested = second/"nested"
+        nested.mkdir(parents=True)
+        init = {"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"capabilities":{"roots":{"listChanged":True}}}}
+        roots = [self.project.as_uri(),second.as_uri(),nested.as_uri(),self.root.as_uri(),
+                 "file://server/share","file:relative","https://example.org/demo",self.base.as_uri(),
+                 self.root.as_uri()+"/%2e%2e/escape",self.project.as_uri()+"?secrets",None,{},3]
+        result = {"jsonrpc":"2.0","id":"workspace-1","result":{"roots":[{"uri":u} for u in roots]}}
+        messages = [init, {"method":"notifications/initialized","jsonrpc":"2.0"},result,
+                    {"method":"notifications/roots/list_changed","jsonrpc":"2.0"},
+                    {**result,"id":"workspace-2","result":{"roots":[]}},
+                    result, {"method":"ping","id":2,"jsonrpc":"2.0"}]
+        out = io.StringIO()
+        with patch.object(Path,"cwd",return_value=self.base):
+            space = editor.Workspace(self.cfg,"vscode",None)
+        self.assertEqual(space.current,())
+        with patch("sys.stdin",io.StringIO("".join(json.dumps(m)+"\n" for m in messages))), \
+             contextlib.redirect_stdout(out):
+            editor._serve(self.cfg,space)
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([r["id"] for r in replies],[1,"workspace-1","workspace-2",2])
+        self.assertTrue(all(x["method"] == "roots/list" for x in replies[1:3]))
+        self.assertEqual({x["name"] for x in editor.editors()},{second.name,self.project.name})
+        self.assertEqual(space.current,())
+        self.assertFalse(space.identities)
+        self.assertNotIn(str(self.base),out.getvalue())
+
+    def test_explicit_project_cannot_be_swapped_by_a_client(self):
+        space = editor.Workspace(self.cfg,"codex",self.project)
+        space.accept({"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"roots":{}}}})
+        self.assertFalse(space.offered)
+        self.assertEqual(space.identities,{self.item["id"]})
+        with self.assertRaises(ValueError):
+            editor.Workspace(self.cfg,"codex",self.base)
+
+    def test_context_filters_work_and_hides_paths_and_private_fields(self):
+        view = {"local":"laptop","projects":[{**self.item,"hosts":["laptop"],"local":True}],
+                "editors":[{"editor":"Cursor","name":"sample","source":"connected","host":"laptop","args":"private"}],
+                "tasks":[{"id":"work","project":"sample","state":"queued","reason":"short of disk","argv":"private"},
+                         {"id":"other","project":"private","state":"running"},
+                         {"id":"past","project":"sample","state":"failed"}],
+                "sync":[{"state":"blocked","projects":["sample"],"conflicts":2,"paths":["private"]},
+                        {"state":"current","projects":["sample"]},{"state":"blocked","projects":["private"]}],
+                "volumes":[{"host":"laptop","role":"system","online":True,"free":7,"reserve":10,"total":100}],
+                "connected":True,"at":self.now,"hosts":[]}
+        result = editor.invoke("fleet_workspace",{},view,{self.item["id"]})
+        self.assertNotIn("private",json.dumps(result))
+        self.assertNotIn(str(self.root),json.dumps(result))
+        self.assertEqual(result["localDiskShortfallBytes"],3)
+        info = result["projects"][0]
+        self.assertEqual([j["id"] for j in info["work"]],["work"])
+        self.assertEqual(info["work"][0]["reason"],"short of disk")
+        self.assertEqual(info["syncIssues"][0]["conflicts"],2)
+        self.assertEqual(info["editors"][0]["editor"],"Cursor")
+        self.assertFalse(editor.invoke("fleet_workspace",{},view)["projects"])
+
     def test_process_project_needs_a_fresh_reading_and_inventory_match(self):
         item = {"project":"sample","harness":"claude","state":"thinking","updated":self.now,
                 "title":"private text","sessionId":"never-share","cwd":str(self.project)}
