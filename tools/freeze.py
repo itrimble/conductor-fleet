@@ -58,6 +58,31 @@ def package(folder):
         run(binary,"--version", env=env)
         data = json.loads(run(binary,"storage",env=env,stdout=subprocess.PIPE).stdout)
         assert data and data[0]["role"] == "system" and data[0]["online"]
+        if sys.platform.startswith("linux"):
+            # Exercise real host tools from the frozen program, both with a
+            # custom search path and with the default Linux system path.
+            command = Path(temp)/"broker"
+            command.write_text(
+                "#!/bin/bash\n"
+                "set -eu\n"
+                'test "$1" = status\n'
+                'test "${LD_LIBRARY_PATH:-}" = "$EXPECTED_HOST_PATH"\n'
+                'git --version >/dev/null\n'
+                'printf \'{"machines":{},"jobs":[]}\'\n'
+            )
+            command.chmod(0o700)
+            (Path(temp)/"settings.json").write_text(json.dumps({
+                "name": "workstation", "backend": "buildctl", "buildctl": str(command),
+                "roots": [], "inventoryPeers": [],
+            }))
+            for host_path in ("", temp):
+                child = {**env, "EXPECTED_HOST_PATH": host_path}
+                for key in ("LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG"):
+                    child.pop(key, None)
+                if host_path:
+                    child["LD_LIBRARY_PATH"] = host_path
+                view = json.loads(run(binary, "status", env=child, stdout=subprocess.PIPE, timeout=65).stdout)
+                assert view["connected"] and view["backend"] == "Build Fleet"
     if mac:
         app = root/"Conductor.app"
         run("/usr/bin/codesign","--verify","--strict","--deep",app)
