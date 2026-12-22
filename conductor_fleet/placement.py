@@ -75,7 +75,13 @@ def blockers(host, spec, reserved, now):
         reasons.append("pinned elsewhere")
     if spec.get("os", "any") not in ("any", host.get("os")):
         reasons.append("requires " + spec["os"])
-    missing = set(spec.get("requires", ())) - set(host.get("tools", ()))
+    have = set(host.get("tools", ()))
+    missing = []
+    for tool in spec.get("requires", ()):
+        # Godot 4 installs the binary as godot4. Either name satisfies the project.
+        if tool in have or (tool == "godot" and "godot4" in have):
+            continue
+        missing.append(tool)
     if missing:
         reasons.append("missing " + ", ".join(sorted(missing)))
     needed = sorted({item for item in spec.get("capabilities") or () if isinstance(item, str) and item})

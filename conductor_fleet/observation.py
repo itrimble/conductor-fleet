@@ -157,10 +157,15 @@ def overview(config, current, observations, models):
                 h.setdefault("pressure", []).append("storage integrity review")
         for item in row["projects"]:
             entry = names.setdefault(item["name"], {"kind": item["kind"], "hosts": [], "local": False,
-                                                   "name": item["name"], "id": None})
+                                                   "name": item["name"], "id": None,
+                                                   "tools": list(item.get("tools") or []),
+                                                   "os": item.get("os") or "any",
+                                                   "capabilities": list(item.get("capabilities") or [])})
             entry["hosts"].append(alias)
             if alias == config["name"]:
-                entry.update(local=True, id=item["id"], kind=item["kind"])
+                entry.update(local=True, id=item["id"], kind=item["kind"],
+                             tools=list(item.get("tools") or []), os=item.get("os") or "any",
+                             capabilities=list(item.get("capabilities") or []))
         if row.get("sync", {}).get("available"):
             controllers.append(alias)
         for item in row.get("sync", {}).get("items", []):

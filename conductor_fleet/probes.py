@@ -170,6 +170,10 @@ def inventory(config):
     """Return only names, resource totals, and counts. Never return repository roots."""
     from .editor import editors
     items = projects.discover(config)
+    try:
+        projects.remember(items)
+    except (OSError, ValueError):
+        pass
     sync = connections.sessions()
     sessions = []
     for row in sync["items"]:
@@ -180,5 +184,5 @@ def inventory(config):
         sessions.append(item)
     return {"at": time.time(), "name": config.get("name", "local"), "editors": editor_names(),
             "connections": editors(), "sync": {"available": sync["available"], "items": sessions},
-            "projects": [{k: p[k] for k in ("id", "name", "kind")} for p in items],
+            "projects": [{k: p[k] for k in ("id", "name", "kind", "os", "tools", "capabilities")} for p in items],
             "volumes": storage.volumes(config), "integrity": integrity()}

@@ -206,7 +206,7 @@ function openPlan(){
   $("plan-form").querySelector('[type="submit"]').disabled=!local.length;
   $("help").textContent=!local.length?"No local projects found. Check your project roots.":
     !state.router?"Set up a local model to enable suggestions. You can preview with rules.":
-    "Preview only. If enabled, the local planner receives the brief and project type.";
+    "Preview only. If enabled, the local planner receives the brief, the project type, and the tools that project needs.";
   $("preview").replaceChildren();
   $("saved-tasks").innerHTML=local.length?taskList(state,$("project").value):"";
   $("planner").showModal();

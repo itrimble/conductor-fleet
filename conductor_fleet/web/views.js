@@ -321,8 +321,9 @@ export function projectsView(s,query,filter){
       work.length?chip(status(work[0]),style(work[0])):"";
     const homes=p.hosts.map(a=>label(s,a)).join(", ");
     const editors=[...new Set(s.editors.filter(x=>x.name===p.name).map(x=>x.editor))];
+    const needs=[p.kind, ...(p.os&&p.os!=="any"?[p.os]:[]), ...(p.tools||[]), ...(p.capabilities||[])];
     return `<button class="project" data-focus="${e(p.name)}"><strong>${e(p.name)}${editors.length?`<small class="connected">${e(editors.join(", "))}</small>`:""}</strong>
-      <span>${e(p.kind)}</span><span>${e(homes)}</span><span>${state}</span><span class="arrow">${icon("out")}</span></button>`;
+      <span>${e(needs.filter(Boolean).join(" · "))}</span><span>${e(homes)}</span><span>${state}</span><span class="arrow">${icon("out")}</span></button>`;
   }).join("");
   return `<div class="group"><h2>${seq(rows.length,"project")}<small>Grouped by folder name</small></h2>${
     contents||empty("No project matches the current filters.")}</div>`;
