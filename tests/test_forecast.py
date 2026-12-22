@@ -283,6 +283,27 @@ class Advisor(unittest.TestCase):
         self.assertEqual(seen[0]["machines"], [{"name": "strix1", "cpuBusyPercent": 80.0},
                                                 {"name": "strix2", "cpuBusyPercent": 2.0}])
 
+    def test_the_model_is_released_only_when_nobody_is_using_it(self):
+        config = {"name": "mini", "plannerHost": "mini", "plannerEndpoint": "http://127.0.0.1:8000", "model": "m/x"}
+        state = {"active_requests": 0, "waiting_requests": 0}
+        row = {"id": "m/x", "loaded": True}
+        calls = []
+
+        def reply(_base, path, payload=None, **_):
+            calls.append(path)
+            return {"/api/status": state, "/v1/models/status": {"models": [row]}}.get(path, {"status": "ok"})
+
+        with patch.object(planning, "local_call", side_effect=reply):
+            self.assertTrue(planning.release_model(config))
+            self.assertEqual(calls[-1], "/v1/models/m%2Fx/unload")
+            for change, value in (("active_requests", 1), ("active_requests", None)):
+                state[change] = value
+                self.assertFalse(planning.release_model(config))
+            state["active_requests"] = 0
+            row["pinned"] = True
+            self.assertFalse(planning.release_model(config))
+        self.assertEqual(sum(path.endswith("/unload") for path in calls), 1)
+
     def test_past_runs_count_only_finished_work_of_the_same_project(self):
         def job(state, project, seconds):
             return {"state": state, "host": "strix1", "updated": 100 + seconds,

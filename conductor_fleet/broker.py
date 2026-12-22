@@ -81,7 +81,14 @@ def _model_host(config, spec, identity, project=None):
         reason = survey.get("explanation") or "No machine can take this job"
         never = ("requires ", "missing ", "pinned elsewhere")
         lasting = all(any(b.startswith(never) for b in row["blockers"]) for row in survey["alternatives"])
-        raise ValueError(reason) if lasting else Waiting(reason)
+        if lasting:
+            raise ValueError(reason)
+        # An idle planner can be the only thing filling its own machine's memory.
+        short = ("RAM ", "memory pressure")
+        if any(row["host"] == config.get("plannerHost") and all(b.startswith(short) for b in row["blockers"])
+               for row in survey["alternatives"]):
+            planning.release_model(config)
+        raise Waiting(reason)
     summary = {"os": spec.get("os") or "any", "step": str(spec.get("step") or "build"),
                "memoryGiB": round(spec["memory"] / GIB, 1), "diskGiB": round(spec["disk"] / GIB, 1),
                "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)],
@@ -95,6 +102,8 @@ def _model_host(config, spec, identity, project=None):
     if picked.get("host") not in eligible:
         raise ValueError("The model named a machine that cannot take this job.")
     decisions.remember_choice(identity, picked)
+    if picked["host"] == config.get("plannerHost"):
+        planning.release_model(config)
     return picked["host"]
 
 

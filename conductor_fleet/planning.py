@@ -7,7 +7,7 @@ import statistics
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import urllib.request
 
 from . import decision, placement, projects
@@ -349,6 +349,38 @@ def choose_host(config, names, summary):
         raise ValueError("The model named a machine that cannot take this job.")
     why = clean_thought(parsed.get("why") if isinstance(parsed.get("why"), str) else "")
     return {"model": model_id, "host": host, "why": why}
+
+
+def release_model(config):
+    """Free the planner's memory for a job. The server stays up and loads the model again when asked."""
+    designated = config.get("plannerHost")
+    if not designated:
+        return False
+    if config.get("name") != designated:
+        from . import connections
+        remote = "/Applications/Conductor.app/Contents/MacOS/Conductor"
+        try:
+            proc = subprocess.run([*connections.ssh(designated, config), remote, "_release"],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+            return proc.returncode == 0 and json.loads(proc.stdout).get("released") is True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+    endpoint, token = planner_endpoint(config), planner_token(config)
+    if not endpoint:
+        return False
+    try:
+        busy = local_call(endpoint, "/api/status", token=token)
+        # Another program may be using the server. Unloading would cut its answer off.
+        if any(busy.get(key) != 0 for key in ("active_requests", "waiting_requests")) or busy.get("models_loading"):
+            return False
+        rows = local_call(endpoint, "/v1/models/status", token=token).get("models") or []
+        row = next((row for row in rows if row.get("id") == config.get("model")), {})
+        if not row.get("loaded") or row.get("pinned") or row.get("is_loading"):
+            return False
+        path = "/v1/models/" + quote(row["id"], safe="") + "/unload"
+        return local_call(endpoint, path, {"reason": "job"}, token=token).get("status") == "ok"
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def ask_planner(config, names, summary, identity=None):
