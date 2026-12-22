@@ -50,6 +50,28 @@ def status(config, age=36):
     return raw
 
 
+def _model_host(config, spec, identity):
+    """The resident model names one eligible machine. A failure does not rank one."""
+    from . import decisions, placement, planning
+    snapshot = status(config)
+    hosts = [host_summary(alias, machine, snapshot, config) for alias, machine in snapshot["machines"].items()]
+    survey = placement.decide(hosts, spec)
+    eligible = []
+    for row in survey["alternatives"]:
+        if not row["blockers"] and row["host"] not in eligible:
+            eligible.append(row["host"])
+    if not eligible:
+        raise ValueError(survey.get("explanation") or "No machine can take this job")
+    summary = {"os": spec.get("os") or "any", "step": str(spec.get("step") or "build"),
+               "memoryGiB": round(spec["memory"] / GIB, 1), "diskGiB": round(spec["disk"] / GIB, 1),
+               "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)]}
+    picked = planning.ask_planner(config, eligible, summary, identity)
+    if picked.get("host") not in eligible:
+        raise ValueError("The model named a machine that cannot take this job.")
+    decisions.remember_choice(identity, picked)
+    return picked["host"]
+
+
 def invoke(config, root, spec, origin=None, key=None):
     from .observation import guard_all
     if error := guard_all(config, root):
@@ -63,13 +85,16 @@ def invoke(config, root, spec, origin=None, key=None):
     identity = key or secrets.token_hex(8)
     if not re.fullmatch("[0-9a-f]{16}", identity):
         raise ValueError("Use a sixteen-character lowercase hexadecimal request ID")
+    pin = spec.get("pin")
+    if config.get("advise") and not pin:
+        pin = _model_host(config, spec, identity)
     args = [binary(config), "run", "--project", str(root), "--agent", agent,
             "--request-id", identity, "--memory-gb", str(spec["memory"] / 1e9),
             "--disk-gb", str(spec["disk"] / 1e9)]
     if spec["os"] != "any":
         args += ["--os", spec["os"]]
-    if spec.get("pin"):
-        args += ["--host", check_name(spec["pin"])]
+    if pin:
+        args += ["--host", check_name(pin)]
     for field, flag in (("outputs", "--output"), ("requires", "--requires")):
         for value in spec[field]:
             args += [flag, value]
@@ -148,7 +173,7 @@ def alternatives(items):
 
 
 def task_summary(config, job):
-    from .decisions import project_direction
+    from .decisions import project_direction, remembered_choice
     spec = job.get("spec") or {}
     choices = alternatives(spec.get("decisions") or [])
     times = [p.get("at") for p in spec.get("phaseHistory", []) if p.get("phase") == "staging"]
@@ -161,6 +186,16 @@ def task_summary(config, job):
     if state == "lost":
         why = "Check the original receipt before resubmitting."
     pins = spec.get("hosts") or []
+    pin = pins[0] if len(pins) == 1 else None
+    direction = project_direction(spec)
+    if direction is None:
+        saved = remembered_choice(job.get("id"))
+        admitted = job.get("host")
+        same = saved and ((admitted and admitted == saved["host"]) or (not admitted and pin == saved["host"]))
+        if same:
+            direction = {"attempted": True, "succeeded": True, "reason": None, "rulesOnly": False,
+                         "source": "model", "preferredHost": saved["host"], "fallbacks": [],
+                         "ifBlocked": "wait", "why": saved["why"], "considered": []}
     return {"id": job["id"], "project": Path(spec.get("project") or "Task").name,
             "step": (spec.get("os") or "Fleet").replace("macos", "macOS") + " build",
             "editor": editor_name(spec.get("agent")), "host": job.get("host"),
@@ -170,7 +205,7 @@ def task_summary(config, job):
             "supervisorLate": (job.get("supervision") or {}).get("state") == "stale",
             "reason": why, "memory": spec.get("memory_bytes", 0), "disk": spec.get("disk_bytes", 0),
             "sourceBytes": spec.get("source_bytes", 0), "alternatives": choices,
-            "direction": project_direction(spec),
+            "direction": direction,
             "receipt": receipt_summary(config, job) if state in ("succeeded", "failed") else None}
 
 

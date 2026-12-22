@@ -77,8 +77,9 @@ class Desktop:
             view = self.monitor.read()
             hosts = view["hosts"] if view["connected"] else []
             with closing(store.connect()) as db:
+                asked = True if self.config.get("advise") else data.get("ask") is True
                 result = planning.plan(self.config, Path(item["root"]), data.get("brief"), hosts,
-                                       store.history(db), ask=data.get("ask") is True)
+                                       store.history(db), ask=asked)
                 try:
                     from . import decisions
                     decisions.remember(db, decisions.from_plan(result))

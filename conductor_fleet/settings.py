@@ -99,6 +99,11 @@ def load():
                 or not addr.port or addr.username or addr.password or addr.query or addr.fragment
                 or addr.path not in ("", "/", "/v1", "/v1/")):
             raise ValueError("The planner endpoint has to be on this machine")
+    token = data.get("plannerToken")
+    if token not in (None, ""):
+        if (not isinstance(token, str) or token != token.strip() or len(token) > 512
+                or any(c in token for c in "\r\n\x00")):
+            raise ValueError("Planner key is unusable")
     return data
 
 

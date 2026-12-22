@@ -15,8 +15,20 @@ from . import planning, probes, projects, storage, store, wire, worker
 from .settings import GIB, home, load, paths, private, put_json, system
 
 
+def _public(value):
+    """Drop the planner key before anything is printed."""
+    if isinstance(value, dict):
+        shown = {}
+        for key, item in value.items():
+            shown[key] = "set" if key == "plannerToken" and item else _public(item)
+        return shown
+    if isinstance(value, list):
+        return [_public(item) for item in value]
+    return value
+
+
 def show(value):
-    print(json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False))
+    print(json.dumps(_public(value), indent=2, ensure_ascii=True, allow_nan=False))
 
 
 def parser():
@@ -401,6 +413,18 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     argv = [a for a in argv if not a.startswith("-psn_")]
     try:
+        if argv == ["_choose"]:
+            config = load()
+            message = json.loads(sys.stdin.buffer.read(16384))
+            if not isinstance(message, dict):
+                raise ValueError("The model needs a short list of eligible machines")
+            picked = planning.choose_host(config, message.get("eligible"), message.get("summary") or {})
+            identity = message.get("id")
+            if isinstance(identity, str) and identity:
+                from . import decisions
+                decisions.remember_choice(identity, picked)
+            show(picked)
+            return 0
         if argv == ["_preference"]:
             config = load()
             if not config.get("advise"):

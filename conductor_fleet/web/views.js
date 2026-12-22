@@ -335,11 +335,14 @@ export function activity(s,query,filter){
   return `<div class="group"><h2>${seq(items.length,"job")}<small>Current and recent work</small></h2>${items.map(j=>job(j,s)).join("")||empty("No matching jobs.")}</div>`;
 }
 export function planView(p,s){
-  const header=`<h3>Plan preview</h3>`+row("Planner",p.planner==="rules"?"Built-in rules":p.planner)+
+  const plannerLabel=p.planner==="rules"?"Built-in rules":p.planner==="waiting"?"Waiting for the model":p.planner;
+  const emptyThought=p.planner==="rules"?"Rules-only fallback. A model did not direct this preview.":
+    p.planner==="waiting"?"The model did not answer. Nothing was placed.":
+    "No thinking was recorded for this preview.";
+  const header=`<h3>Plan preview</h3>`+row("Planner",plannerLabel)+
     row("Decision",p.decision.refused?"Blocked":p.decision.lane||"Local")+
     (p.thinking?`<h3>Thinking</h3><p class="thought">${e(p.thinking)}</p>`:
-      diag(p.planner==="rules"?"Rules-only fallback. A model did not direct this preview.":
-        "No thinking was recorded for this preview."))+
+      diag(emptyThought))+
     (p.classifier?row("Model advice",p.classifier.label||p.classifier.lane||"No recommendation"):"")+
     p.notes.map(n=>diag(n)).join("");
   if(p.decision.refused)return header+diag("The policy blocked this request. Nothing was submitted.","attention");
@@ -392,7 +395,8 @@ export function decisionDetail(item,s){
   }
   const asked=item.inference;
   const thought=item.thinking?`<h3>Thinking</h3><p class="thought">${e(item.thinking)}</p>`:
-    `<h3>Thinking</h3>`+diag(item.rulesOnly?"No thinking was recorded. rules-only fallback.":
+    `<h3>Thinking</h3>`+diag(item.planner==="waiting"?"The model did not answer. Nothing was placed.":
+      item.rulesOnly?"No thinking was recorded. rules-only fallback.":
       item.source==="model"?"No thinking was recorded for this decision.":
       "No model was asked. The broker used its own rules.");
   const askedLine=!asked?"":asked.reason==="policy refused"?diag("Policy refused. The model was not asked."):

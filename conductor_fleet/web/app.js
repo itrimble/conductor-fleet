@@ -201,10 +201,11 @@ function openPlan(){
   $("project").innerHTML=local.map(p=>`<option value="${e(p.id)}">${e(p.name)}</option>`).join("");
   const current=local.find(p=>p.name===scope);
   if(current)$("project").value=current.id;
-  $("ask").disabled=!state.router;
-  $("ask").checked=state.router&&state.advise;
+  $("ask").disabled=Boolean(state.advise)||!state.router;
+  $("ask").checked=Boolean(state.advise)||Boolean(state.router&&state.advise);
   $("plan-form").querySelector('[type="submit"]').disabled=!local.length;
   $("help").textContent=!local.length?"No local projects found. Check your project roots.":
+    state.advise?"The model chooses the steps and the machine. A machine that is short of memory, disk, or a tool is left out. This preview does not start work.":
     !state.router?"Set up a local model to enable suggestions. You can preview with rules.":
     "Preview only. If enabled, the local planner receives the brief, the project type, and the tools that project needs.";
   $("preview").replaceChildren();

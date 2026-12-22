@@ -4,6 +4,7 @@ The browser receives host names, a short thought, and the broker result.
 It does not receive prompts, paths, commands, or editor session text.
 """
 import json
+import os
 import re
 import time
 
@@ -126,16 +127,65 @@ def from_plan(result):
         steps.append({"name": str(step.get("name") or step.get("id") or "Step")[:80], "host": host,
                       "explanation": clean_thought(place.get("explanation") or "")})
     planner = result.get("planner") or "rules"
-    model = planner not in ("rules", None, "")
+    waiting = planner == "waiting"
+    model = planner not in ("rules", None, "", "waiting")
     notes = " ".join(item for item in (result.get("notes") or []) if isinstance(item, str))
+    if waiting:
+        reason = clean_thought(notes) or "The model is unavailable. Nothing was placed."
+    elif model:
+        reason = None
+    else:
+        reason = "rules-only fallback"
     return {"kind": "plan", "id": "plan-%d" % int(result.get("at") or 0), "at": result.get("at") or time.time(),
-            "project": "Plan preview", "state": "preview", "source": "model" if model else "rules",
-            "rulesOnly": not model, "thinking": clean_thought(result.get("thinking") or ""),
-            "planner": "rules" if not model else str(planner)[:80], "steps": steps, "open": False,
-            "considered": [], "preferredHost": next((step["host"] for step in steps if step.get("host")), None),
+            "project": "Plan preview", "state": "preview", "source": "model" if model or waiting else "rules",
+            "rulesOnly": not model and not waiting, "thinking": clean_thought(result.get("thinking") or ""),
+            "planner": "waiting" if waiting else ("rules" if not model else str(planner)[:80]),
+            "steps": steps, "open": False, "considered": [],
+            "preferredHost": next((step["host"] for step in steps if step.get("host")), None),
             "fallbacks": [], "selected": None, "explanation": clean_thought(notes),
-            "inference": {"attempted": model, "succeeded": bool(model and (result.get("thinking") or steps)),
-                          "reason": None if model else "rules-only fallback"}}
+            "inference": {"attempted": model or waiting,
+                          "succeeded": bool(model and (result.get("thinking") or steps)),
+                          "reason": reason}}
+
+
+def remember_choice(identity, picked):
+    """Remember which machine the model named. The planner key is not stored."""
+    from .settings import home, private
+    if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{16}", identity):
+        raise ValueError("Use a sixteen-character lowercase hexadecimal request ID")
+    host = picked.get("host") if isinstance(picked, dict) else None
+    if not _host(host):
+        raise ValueError("The model named a machine that cannot take this job.")
+    folder = private(home() / "choices")
+    path = folder / f"{identity}.json"
+    body = {"model": str(picked.get("model") or "")[:80], "host": host,
+            "why": clean_thought(picked.get("why") if isinstance(picked.get("why"), str) else "")}
+    raw = json.dumps(body, ensure_ascii=True, allow_nan=False).encode("ascii")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(descriptor, raw)
+    finally:
+        os.close(descriptor)
+    os.chmod(path, 0o600)
+    return body
+
+
+def remembered_choice(identity):
+    """The model choice for one request, or nothing when the file is absent or unusable."""
+    from .settings import home
+    if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{16}", identity):
+        return None
+    path = home() / "choices" / f"{identity}.json"
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    host = _host(data.get("host")) if isinstance(data, dict) else None
+    if not host:
+        return None
+    model_name = data.get("model") if isinstance(data.get("model"), str) else ""
+    why = clean_thought(data.get("why") if isinstance(data.get("why"), str) else "")
+    return {"model": model_name[:80], "host": host, "why": why}
 
 
 def remember(db, record):
