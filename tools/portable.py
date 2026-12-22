@@ -13,7 +13,8 @@ def build(file):
     file.parent.mkdir(exist_ok=True, parents=True)
     names = [f for f in PACKAGE.glob("*.py") if f.is_file()]
     names += list((PACKAGE / "migrations").glob("[0-9]*.sql"))
-    names += [PACKAGE / "web" / n for n in ("index.html", "app.js", "mark.svg", "map.js", "views.js", "tasks.js", "style.css")]
+    names += [PACKAGE / "web" / n for n in ("index.html", "app.js", "mark.svg", "menubar.png", "map.js",
+                                            "views.js", "tasks.js", "style.css")]
     names.append(ROOT / "LICENSE")
     parts = {"__main__.py": (PACKAGE / "__main__.py").read_bytes()}
     for item in names:

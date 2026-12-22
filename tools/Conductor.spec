@@ -18,7 +18,7 @@ data = [(str(root / "conductor_fleet/migrations/001.sql"), "conductor_fleet/migr
         (str(root / "LICENSE"), "conductor_fleet"),
         (str(build / "THIRD-PARTY.txt"), "conductor_fleet"),
         (str(icons / "Conductor.png"), "conductor_fleet")]
-for asset in ("index.html", "mark.svg", "app.js", "style.css", "views.js", "map.js", "tasks.js"):
+for asset in ("index.html", "mark.svg", "menubar.png", "app.js", "style.css", "views.js", "map.js", "tasks.js"):
     data.append((str(root / "conductor_fleet/web" / asset), "conductor_fleet/web"))
 a = Analysis([str(root / "tools/desktop.py")], pathex=[str(root)], datas=data, binaries=[],
              hiddenimports=["AppKit", "Foundation", "WebKit", "objc"] if mac else [],

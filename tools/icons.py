@@ -30,6 +30,22 @@ def render():
     return shadow.resize((1024,1024),Image.Resampling.LANCZOS)
 
 
+def menu_icon():
+    """18pt menu-bar template at 2x. Black and clear, so macOS can tint it.
+
+    The pose matches the color mark: a taper aimed at the gap between two
+    machines. It is one filled stick, not a separate circle, so it does not
+    read as a person at this size.
+    """
+    image = Image.new("RGBA", (36, 36))
+    pen = ImageDraw.Draw(image)
+    ink = (0, 0, 0, 255)
+    pen.rounded_rectangle((2, 24, 15, 33), radius=2, fill=ink)
+    pen.rounded_rectangle((21, 24, 34, 33), radius=2, fill=ink)
+    pen.polygon([(3, 6), (8, 2), (13, 5), (15, 9), (20, 17), (16, 20), (8, 12), (3, 10)], fill=ink)
+    return image
+
+
 def icons(out):
     out.mkdir(exist_ok=True, parents=True)
     icon = render()

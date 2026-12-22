@@ -365,7 +365,8 @@ def process(args, config):
         with TemporaryDirectory() as tmp, closing(store.connect(Path(tmp))) as db:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Queue integrity check failed")
-            for name in ("index.html", "style.css", "app.js", "map.js", "views.js", "tasks.js", "mark.svg"):
+            for name in ("index.html", "style.css", "app.js", "map.js", "views.js", "tasks.js", "mark.svg",
+                          "menubar.png"):
                 if not files("conductor_fleet").joinpath("web", name).read_bytes():
                     raise ValueError("Incomplete packaged interface")
         show({"ok": True, "os": system(), "version": __version__})
