@@ -17,3 +17,16 @@ class Privacy(unittest.TestCase):
         self.assertNotIn("detail", host)
         self.assertEqual(host["label"], "Notebook")
         self.assertEqual(host["tools"], [])
+
+
+class PlanPrivacy(unittest.TestCase):
+    def test_model_text_never_names_a_real_machine(self):
+        """The model writes the thought and notes freely, so both can repeat a machine name."""
+        import json
+        result = {"planner": "Ornith", "decision": {"lane": "LOCAL", "refused": False},
+                  "thinking": "strix1 has the most free memory.", "notes": ["strix1 did not answer."],
+                  "steps": [{"id": "test", "placement": {"selected": "strix1", "alternatives": [],
+                                                          "explanation": "strix1 was chosen by the model"}}]}
+        shown = Mask({}).plan(result)
+        self.assertNotIn("strix1", json.dumps(shown))
+        self.assertEqual(shown["steps"][0]["placement"]["selected"], "device-1")

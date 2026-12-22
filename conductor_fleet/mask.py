@@ -120,6 +120,9 @@ class Mask:
             result["decision"] = {k: v for k, v in result["decision"].items() if k in ("lane", "refused")}
             if result["planner"] != "rules":
                 result["planner"] = "Local model"
+            # Free text can repeat a real machine name, so privacy mode drops it.
+            result["thinking"] = ""
+            result["notes"] = []
             for s in result["steps"]:
                 if decision := s.get("placement"):
                     decision["selected"] = self._host(decision["selected"])
