@@ -50,7 +50,24 @@ def status(config, age=36):
     return raw
 
 
-def _model_host(config, spec, identity):
+class Waiting(ValueError):
+    """The model or a machine is not ready yet. Asking again later can succeed."""
+
+
+def past_runs(jobs, project):
+    """Seconds that finished runs of one project took, by machine."""
+    runs = {}
+    for job in jobs:
+        spec = job.get("spec") or {}
+        if job.get("state") != "succeeded" or not job.get("host") or spec.get("project") != project:
+            continue
+        start = next((p.get("at") for p in spec.get("phaseHistory") or [] if p.get("phase") == "executing"), None)
+        if isinstance(start, (int, float)) and (job.get("updated") or 0) > start:
+            runs.setdefault(job["host"], []).append(job["updated"] - start)
+    return runs
+
+
+def _model_host(config, spec, identity, project=None):
     """The resident model names one eligible machine. A failure does not rank one."""
     from . import decisions, placement, planning
     snapshot = status(config)
@@ -61,18 +78,43 @@ def _model_host(config, spec, identity):
         if not row["blockers"] and row["host"] not in eligible:
             eligible.append(row["host"])
     if not eligible:
-        raise ValueError(survey.get("explanation") or "No machine can take this job")
+        reason = survey.get("explanation") or "No machine can take this job"
+        never = ("requires ", "missing ", "pinned elsewhere")
+        lasting = all(any(b.startswith(never) for b in row["blockers"]) for row in survey["alternatives"])
+        raise ValueError(reason) if lasting else Waiting(reason)
     summary = {"os": spec.get("os") or "any", "step": str(spec.get("step") or "build"),
                "memoryGiB": round(spec["memory"] / GIB, 1), "diskGiB": round(spec["disk"] / GIB, 1),
-               "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)]}
-    picked = planning.ask_planner(config, eligible, summary, identity)
+               "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)],
+               "machines": planning.machine_facts(hosts, survey, past_runs(snapshot["jobs"], project))}
+    if not config.get("plannerHost"):
+        raise ValueError("Choose the computer that runs the model in Conductor's settings")
+    try:
+        picked = planning.ask_planner(config, eligible, summary, identity)
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise Waiting("The model is unavailable. Nothing was placed.") from exc
     if picked.get("host") not in eligible:
         raise ValueError("The model named a machine that cannot take this job.")
     decisions.remember_choice(identity, picked)
     return picked["host"]
 
 
-def invoke(config, root, spec, origin=None, key=None):
+def _await_model(config, spec, identity, project, wait):
+    """Ask until the model names a machine or the wait runs out. Nothing is placed without it."""
+    until, pause, told = time.monotonic() + wait, 5, None
+    while True:
+        try:
+            return _model_host(config, spec, identity, project)
+        except Waiting as exc:
+            if time.monotonic() + pause > until:
+                raise
+            if str(exc) != told:
+                told = str(exc)
+                print(f"Waiting • {told}", file=sys.stderr, flush=True)
+            time.sleep(pause)
+            pause = min(60, pause * 2)
+
+
+def invoke(config, root, spec, origin=None, key=None, wait=0):
     from .observation import guard_all
     if error := guard_all(config, root):
         raise ValueError(error)
@@ -87,7 +129,7 @@ def invoke(config, root, spec, origin=None, key=None):
         raise ValueError("Use a sixteen-character lowercase hexadecimal request ID")
     pin = spec.get("pin")
     if config.get("advise") and not pin:
-        pin = _model_host(config, spec, identity)
+        pin = _await_model(config, spec, identity, root.name, wait)
     args = [binary(config), "run", "--project", str(root), "--agent", agent,
             "--request-id", identity, "--memory-gb", str(spec["memory"] / 1e9),
             "--disk-gb", str(spec["disk"] / 1e9)]

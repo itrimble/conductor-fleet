@@ -262,6 +262,49 @@ class Advisor(unittest.TestCase):
             pinned_argv = pinned.call_args.args[0]
             self.assertEqual(pinned_argv[pinned_argv.index("--host") + 1], "strix1")
 
+    def test_the_model_compares_figures_and_the_listing_order_cannot_sway_it(self):
+        seen = []
+
+        def reply(_base, path, payload=None, **_):
+            if path == "/health":
+                return {"status": "healthy", "default_model": "m"}
+            if path == "/v1/models":
+                return {"data": [{"id": "m"}]}
+            seen.append(json.loads(payload["messages"][1]["content"]))
+            return {"choices": [{"message": {"content": json.dumps({"why": "It is idle.", "host": "strix2"})}}]}
+
+        config = {"name": "mini", "plannerHost": "mini", "plannerEndpoint": "http://127.0.0.1:8000", "model": "m"}
+        facts = {"strix1": {"cpuBusyPercent": 80, "secret": "/Users/x"}, "strix2": {"cpuBusyPercent": 2.04},
+                 "other": {"cpuBusyPercent": float("nan")}}
+        with patch.object(planning, "local_call", side_effect=reply):
+            for names in (["strix1", "strix2"], ["strix2", "strix1"]):
+                planning.choose_host(config, names, {"os": "linux", "machines": facts})
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0]["machines"], [{"name": "strix1", "cpuBusyPercent": 80.0},
+                                                {"name": "strix2", "cpuBusyPercent": 2.0}])
+
+    def test_past_runs_count_only_finished_work_of_the_same_project(self):
+        def job(state, project, seconds):
+            return {"state": state, "host": "strix1", "updated": 100 + seconds,
+                    "spec": {"project": project, "phaseHistory": [{"phase": "executing", "at": 100}]}}
+        jobs = [job("succeeded", "demo", 9), job("failed", "demo", 1), job("succeeded", "else", 2)]
+        self.assertEqual(broker.past_runs(jobs, "demo"), {"strix1": [9]})
+
+    def test_a_submission_waits_for_the_model_then_stops(self):
+        busy = broker.Waiting("The model is unavailable. Nothing was placed.")
+        with patch.object(broker.time, "sleep") as sleep:
+            with patch.object(broker, "_model_host", side_effect=[busy, busy, "strix2"]):
+                self.assertEqual(broker._await_model({}, {}, "ab" * 8, "demo", 60), "strix2")
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10])
+            sleep.reset_mock()
+            with patch.object(broker, "_model_host", side_effect=ValueError("requires windows")) as asked, \
+                    self.assertRaises(ValueError):
+                broker._await_model({}, {}, "ab" * 8, "demo", 60)
+            asked.assert_called_once()
+            with patch.object(broker, "_model_host", side_effect=busy), self.assertRaises(broker.Waiting):
+                broker._await_model({}, {}, "ab" * 8, "demo", 0)
+            sleep.assert_not_called()
+
     def ready(self, name):
         return {"name": name, "os": "linux", "at": time.time(), "online": True, "slots": 1,
                 "memory": 8 * settings.GIB, "disk": 20 * settings.GIB, "tools": [],

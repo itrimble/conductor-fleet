@@ -220,7 +220,7 @@ def run(args, config):
     if config.get("backend") == "buildctl":
         if args.include or args.after or args.exclusive or args.timeout is not None:
             raise ValueError("This broker controls staging, timeouts and isolation. Native options are unavailable.")
-        show(broker.invoke(config, path, spec, args.agent, args.id))
+        show(broker.invoke(config, path, spec, args.agent, args.id, wait=1800))
         return 0
     with closing(store.connect()) as db:
         identity = coordinator.submit(db, config, path, spec, args.include, args.id)
