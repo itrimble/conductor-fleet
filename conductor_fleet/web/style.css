@@ -182,6 +182,7 @@ dialog::backdrop{background:#050d15b8;backdrop-filter:blur(4px)}
 .dialogBody{padding:20px 24px 27px;overflow:auto;max-height:calc(90dvh - 71px);overflow-wrap:anywhere}
 .pair{padding:12px 0;font-size:14px;color:var(--muted);border-bottom:1px solid var(--line);align-items:baseline}
 .pair strong{text-align:right;color:var(--ink);max-width:58%;font-weight:540}
+.thought{margin:8px 0 4px;padding:12px 14px;border-left:3px solid var(--mint);background:#10242c;color:var(--ink);font-size:15px}
 .explain,.jobRef,.step p,#updates,#help{font-size:14px;margin:12px 0 6px;color:var(--soft)}
 .explain.attention{color:var(--warm)}
 .jobRef{font-family:var(--measure);font-size:13px}
@@ -296,6 +297,7 @@ form label{font-size:14px;font-weight:560}
 }
 @media(prefers-reduced-motion:reduce){
   *{scroll-behavior:auto!important}
+  .signal{animation:none}
 }
 @media(forced-colors:active){
   .node,.job,.volume,.route,.session,.listline{border:1px solid ButtonText}

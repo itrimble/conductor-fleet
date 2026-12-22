@@ -10,7 +10,7 @@ export function connections(s){
       <strong>${e(x.name)}</strong><span>${e(x.editor)} · ${e(label(s,x.host))}</span>
       <small>${x.source==="connected"?"Connected":"Observed"}</small></button>`).join("");
   return (list||empty("No active editor connections."))+
-    '<button class="secondary" id="editor-links">Connect editors</button>';
+    (s.client?"":'<button class="secondary" id="editor-links">Connect editors</button>');
 }
 
 export function taskList(s,project){
@@ -32,10 +32,11 @@ export function review(t,s){
     row("Platform",t.os==="any"?"Any compatible system":t.os)+row("Memory",size(t.memory))+
     row("Working space",size(t.disk))+row("Expected outputs",seq(t.outputs,"item"))+
     (t.requires.length?row("Tools",t.requires.join(", ")):"")+
+    (s.client?`<p class="explain">This Mac only watches the fleet. Queue work from the Conductor machine.</p>`:
     `<p class="explain">Conductor will check file conflicts and submit the current project snapshot to ${e(s.backend)}.
     If every eligible machine is busy, it will wait in the queue.</p>
     <button class="primary" id="submit-task" ${s.connected?"":"disabled"}>Queue saved task</button>
-    <p class="explain" role="status" id="task-note">${s.connected?"":"Reconnect to the scheduler to submit work."}</p>`;
+    <p class="explain" role="status" id="task-note">${s.connected?"":"Reconnect to the scheduler to submit work."}</p>`);
 }
 
 export async function submit(t,api,refresh){

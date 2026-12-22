@@ -112,6 +112,7 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(view["editors"][0]["id"],self.item["id"])
         self.assertEqual(view["editors"][0]["editor"],"Claude Code")
         self.assertEqual(view["editors"][0]["source"],"observed")
+        self.assertEqual(view["editors"][0]["activity"],"thinking")
         content = json.dumps(view)
         for token in ("unregistered","private text","never-share",str(self.root),"agentSessions","pulses"):
             self.assertNotIn(token, content)

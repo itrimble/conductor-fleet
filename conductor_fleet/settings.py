@@ -6,6 +6,7 @@ import platform
 import re
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 GIB = 1024 ** 3
 ALIAS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}\Z")
@@ -87,6 +88,17 @@ def load():
             raise ValueError(f"Use absolute paths in {key}")
     if data.get("backend", "native") not in ("native", "buildctl"):
         raise ValueError("Unknown scheduling backend")
+    if data.get("client") not in (None, False, True):
+        raise ValueError("Client mode is on or off")
+    if data.get("plannerHost"):
+        check_name(data["plannerHost"])
+    endpoint = data.get("plannerEndpoint")
+    if endpoint not in (None, ""):
+        addr = urlsplit(endpoint) if isinstance(endpoint, str) else None
+        if (addr is None or addr.scheme != "http" or addr.hostname not in ("127.0.0.1", "::1")
+                or not addr.port or addr.username or addr.password or addr.query or addr.fragment
+                or addr.path not in ("", "/", "/v1", "/v1/")):
+            raise ValueError("The planner endpoint has to be on this machine")
     return data
 
 

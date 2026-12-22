@@ -45,6 +45,7 @@ export function machines(s){
     else if(h.stale||!s.connected){ state="offline";note="Last reading"; }
     else if(h.paused){ state="held";note="On hold"; }
     else if(work.length){ state="working";note=work.length===1?work[0].phase:seq(work.length,"job"); }
+    else if(h.runaways?.length){ state="attention";note=h.runaways[0].label; }
     else if(h.pressure?.length){ state="attention";note=h.pressure[0].replace(/^./,c=>c.toUpperCase()); }
     else if(h.benchmark){ state="attention";note="Benchmark"; }
     else if(h.gpuLock){ note="GPU in use"; }
@@ -69,7 +70,7 @@ export function machinePanel(h,s){
   if(!h)return empty("Waiting for the first machine reading.");
   const nas=h.kind==="nas", online=h.online;
   const show=v=>online?v:"—";
-  let detail=nas?"Verified archive":osName(h.os);
+  let detail=nas?"Verified archive":(h.detail||osName(h.os));
   if(h.statbar)detail+=" · StatBar";
   if(h.stale) detail+=" · Last reading";
   const data=nas?metric("Available",show(size(h.available)))+metric("Reserve",show(size(h.reserve)))+
@@ -85,6 +86,7 @@ export function machineDetails(h,s){
   const note=h.stale||!s.connected?"These readings are old. Admission needs a fresh sample.":
     h.paused?"Placement is paused. Existing work can finish.":h.online?"":"No live reading. Work waits for an eligible machine.";
   return chip(h.note,h.state)+(note?diag(note):"")
+    +(h.detail?row("Machine",h.detail):"")
     +row("System",osName(h.os))+row("Path",routeDetail(h.route))
     +row("Reading",timeOf(h.at))+(h.online?
       row("Free build slots",h.paused?0:h.slots)+row("Processor",Math.round(h.load*100)+"% in use")
@@ -94,6 +96,10 @@ export function machineDetails(h,s){
       +row("Editors",h.editors?.join(", ")||"None observed")
       +row("Local models",h.models?.join(", ")||"None reported")
       +(h.gpuLock||h.benchmark?diag("The GPU is reserved. CPU work depends on the broker’s limits."):"")
+      +(h.runaways||[]).map(r=>diag(r.label+" at "+Math.round(r.cpu)+"% for "+duration(r.age)+(
+        r.action==="stop"?(r.stopped?". Conductor stopped it. It had no terminal and had held a core."
+          :". Conductor is stopping it. It had no terminal and had held a core.")
+        :". Conductor left it running."),"attention")).join("")
       +(h.pressure?.length?diag(h.pressure.join(" · "),"attention"):"")
       +row("Last inventory",h.projects==null?"Unavailable":seq(h.projects,"folder")):"");
 }
@@ -156,6 +162,16 @@ export function jobDetail(j,s){
     (receipt?`<h3>Receipt</h3>`+row("Identity",receipt.verified?"Verified":"Review needed")+
     row("Exit code",receipt.exit)+row("Elapsed",duration(receipt.elapsed))+row("Declared outputs",receipt.outputs):
     !pending(j)&&!running(j)?diag("This computer has no receipt for this job. The status comes from the worker."):"")+
+    (j.direction?.why?`<h3>Thinking</h3><p class="thought">${e(j.direction.why)}</p>`:"")+
+    (j.direction?`<h3>Placement model</h3>`+
+    row("Asked the model",j.direction.attempted?"Yes":"No")+
+    row("Model answered",j.direction.succeeded?"Yes":"No")+
+    (j.direction.rulesOnly||j.direction.reason==="rules-only fallback"?row("Fallback","rules-only fallback"):"")+
+    (j.direction.reason&&j.direction.reason!=="rules-only fallback"?row("Note",j.direction.reason):"")+
+    (j.direction.preferredHost?row("Preferred",label(s,j.direction.preferredHost)):"")+
+    (j.direction.fallbacks?.length?row("Fallbacks",j.direction.fallbacks.map(h=>label(s,h)).join(", ")):"")+
+    (j.direction.considered||[]).map(item=>row(label(s,item.host),
+      (item.result||"")+ (item.reason?" · "+item.reason:""))).join(""):"")+
     (picked?.focus?"<h3>What shaped this decision</h3>"+
     row("Preference",picked.focus)+row("Advisor",picked.adviser||"Local rules")+
     (picked.history?row("Completed jobs",picked.history.toLocaleString()):"")+
@@ -192,7 +208,7 @@ function preparation(s){
         row("Next jobs or growth",size(Math.max(0,f.target-f.reserve-f.committed))):
         diag("Conductor needs a fresh drive reading before it can prepare space.")}</div>
       <div class="provision"><div class="panelHeader">${chip(p.status)}<button data-relief class="plain">Manage storage</button></div>
-        <p>${p.automatic?"Automatic care is on":"Automatic care is off"}${s.privacy?". Preview only.":"."}</p>
+        <p>${p.automatic?"Automatic care is on":"Automatic care is off"}${s.privacy?". Preview only.":s.client?". This client only watches.":"."}</p>
         <button data-history class="plain history">${seq(protectedCount,"restore record")} ${icon("out")}</button>
       </div>
     </div>
@@ -201,7 +217,7 @@ function preparation(s){
 export function preferences(s){
   const p=s.space,f=p.forecast;
   const option=(id,name,note,checked,available=true)=>`<label class="choose"><input type="checkbox" name="${id}"
-     ${checked?"checked":""} ${!available||s.privacy?"disabled":""}><span><strong>${e(name)}</strong><small>${e(note)}</small></span></label>`;
+     ${checked?"checked":""} ${!available||s.privacy||s.client?"disabled":""}><span><strong>${e(name)}</strong><small>${e(note)}</small></span></label>`;
   const native=s.backend==="Conductor";
   return `<form id="care">
     ${option("automatic","Prepare space automatically","While this app is open, check the disk before the next job. Switch off to pause all actions here.",p.automatic)}
@@ -210,7 +226,7 @@ export function preferences(s){
     ${option("archive","Archive completed results",p.archives?"After "+p.age+" days, copy eligible outputs to the archive. Verify the copy and save a restore record before removing local files.":"Add an archive volume first.",p.archive,p.archives)}
     ${option("relocate","Move approved builds",p.canRelocate?seq(p.managed,"approved folder")+". The original paths will need the external drive.":"Register individual build folders on a Mac first.",p.relocate,p.canRelocate)}
     ${p.lowReturn?diag("Last check skipped "+seq(p.lowReturn,"item")+" that would free little or no space. Shared blocks can stay on disk after a move."):""}
-    ${s.privacy?diag("Presentation mode is read-only."):`<button class="primary" type="submit">Save preferences</button>`}
+    ${s.privacy?diag("Presentation mode is read-only."):s.client?diag("This Mac is a client. It can show storage and cannot change it."):`<button class="primary" type="submit">Save preferences</button>`}
     <p role="status" class="explain" id="care-result"></p></form>
     ${Number.isFinite(f.free)?"<h3>How the target is calculated</h3>"+
     row("Free space target",size(f.target))+row("Minimum reserve",size(f.reserve))+
@@ -320,6 +336,9 @@ export function activity(s,query,filter){
 export function planView(p,s){
   const header=`<h3>Plan preview</h3>`+row("Planner",p.planner==="rules"?"Built-in rules":p.planner)+
     row("Decision",p.decision.refused?"Blocked":p.decision.lane||"Local")+
+    (p.thinking?`<h3>Thinking</h3><p class="thought">${e(p.thinking)}</p>`:
+      diag(p.planner==="rules"?"Rules-only fallback. A model did not direct this preview.":
+        "No thinking was recorded for this preview."))+
     (p.classifier?row("Model advice",p.classifier.label||p.classifier.lane||"No recommendation"):"")+
     p.notes.map(n=>diag(n)).join("");
   if(p.decision.refused)return header+diag("The policy blocked this request. Nothing was submitted.","attention");
@@ -332,4 +351,61 @@ export function planView(p,s){
     return `<div class="step"><div class="panelHeader"><strong>${i+1}. ${e(a.name)}</strong>
         ${chip(where,held?"attention":"working")}</div><p>${e(need)}${a.requires.length?" · "+e(a.requires.join(", ")):""}</p>${reason}</div>`;
   }).join("")+diag("Placement is checked again when a task starts.");
+}
+function decisionButton(row,s,attr,index){
+  const editor=row.kind==="editor";
+  const title=editor?row.editor:row.project;
+  const where=row.preferredHost?label(s,row.preferredHost):row.host?label(s,row.host):"No machine yet";
+  const note=editor?(row.activity==="thinking"?"Thinking":"Working")+" · "+row.project+" · "+where:
+    [row.rulesOnly?"rules-only fallback":row.source==="model"?"Model":"Broker rules",where,row.thinking||row.explanation||""].filter(Boolean).join(" · ");
+  const stamp=editor?"Live":row.open?"Open":row.kind==="plan"?"Preview":"Recorded";
+  return `<button class="job ${editor||row.open?"working":"ready"}" ${attr}="${index}">
+    <span class="symbol"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/>${editor?`<path d="M12 8v5"/>`:""}</svg></span>
+    <span class="jobBody"><strong>${e(title)}</strong><span>${e(note)}</span></span>
+    <span class="jobState"><span>${e(stamp)}</span><small>${timeOf(row.at)}</small></span></button>`;
+}
+export function decisionsView(s,query,filter){
+  const bag=s.decisions||{live:[],history:[]};
+  const q=query.toLowerCase();
+  const match=row=>[row.project,row.editor,row.preferredHost,row.selected,row.host,row.thinking,row.explanation,
+    ...(row.fallbacks||[])].join(" ").toLowerCase().includes(q);
+  const live=bag.live.map((row,i)=>({row,i})).filter(({row})=>match(row));
+  const history=bag.history.map((row,i)=>({row,i})).filter(({row})=>match(row)&&(
+    filter==="all"||filter==="model"&&row.source==="model"&&!row.rulesOnly||
+    filter==="rules"&&row.rulesOnly||filter==="open"&&row.open));
+  const none=!bag.history.length&&!query&&filter==="all";
+  return `<div class="group" aria-live="polite"><h2>Right now<small>Refreshes with the fleet</small></h2>${
+    live.map(({row,i})=>decisionButton(row,s,"data-live",i)).join("")||
+    empty("Nothing is thinking or deciding right now.")}</div><div class="group"><h2>${
+    seq(history.length,"decision")}<small>Newest first</small></h2>${
+    history.map(({row,i})=>decisionButton(row,s,"data-decision",i)).join("")||
+    empty(none?"No decisions yet. A plan preview or a placed job stays here.":"No decisions match.")}</div>`;
+}
+export function decisionDetail(item,s){
+  if(item.kind==="editor"){
+    const thinking=item.activity==="thinking";
+    return chip(thinking?"Thinking":"Working","working")+
+      diag(thinking?"This editor is thinking. Conductor does not read the prompt or the reply.":
+        "This editor is working. Conductor does not read the prompt or the reply.")+
+      row("Editor",item.editor)+row("Project",item.project)+row("Machine",label(s,item.host))+row("Seen",timeOf(item.at));
+  }
+  const asked=item.inference;
+  const thought=item.thinking?`<h3>Thinking</h3><p class="thought">${e(item.thinking)}</p>`:
+    `<h3>Thinking</h3>`+diag(item.rulesOnly?"No thinking was recorded. rules-only fallback.":
+      item.source==="model"?"No thinking was recorded for this decision.":
+      "No model was asked. The broker used its own rules.");
+  const askedLine=!asked?"":asked.reason==="policy refused"?diag("Policy refused. The model was not asked."):
+    row("Asked the model",asked.attempted?"Yes":"No")+row("Model answered",asked.succeeded?"Yes":"No")+
+    (asked.reason==="rules-only fallback"?diag("rules-only fallback"):asked.reason?row("Note",asked.reason):"");
+  const steps=(item.steps||[]).map(step=>`<div class="step"><strong>${e(step.name)}</strong><p>${e(
+    step.host?label(s,step.host):"No machine yet")}${step.explanation?" · "+e(step.explanation):""}</p></div>`).join("");
+  return chip(item.open?"Open":item.kind==="plan"?"Preview":"Recorded",item.open?"working":"ready")+
+    row("Source",item.rulesOnly?"rules-only fallback":item.source==="model"?"Model":"Broker rules")+thought+askedLine+
+    (item.preferredHost?row("Preferred",label(s,item.preferredHost)):"")+
+    (item.fallbacks?.length?row("Fallbacks",item.fallbacks.map(h=>label(s,h)).join(", ")):"")+
+    (item.selected?row("Admitted",label(s,item.selected)):"")+
+    (item.ifBlocked?row("If blocked",item.ifBlocked==="wait"?"Wait":"Return to the planner"):"")+
+    (item.explanation&&item.explanation!==item.thinking?diag(item.explanation):"")+
+    ((item.considered||[]).length?`<h3>Considered</h3>`+item.considered.map(entry=>row(label(s,entry.host),
+      [entry.result,entry.reason].filter(Boolean).join(" · "))).join(""):"")+steps;
 }

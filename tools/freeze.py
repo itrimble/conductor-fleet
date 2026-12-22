@@ -84,7 +84,7 @@ def package(folder):
     run(sys.executable,"-m","PyInstaller","--noconfirm","--clean","--log-level","WARN",
         "--distpath",folder/"bundles","--workpath",folder/"work","tools/Conductor.spec")
     root = folder/"bundles"
-    result = ROOT/"dist"
+    result = folder/"dist" if os.environ.get("CONDUCTOR_BUILD_DIR") else ROOT/"dist"
     result.mkdir(exist_ok=True)
     mac, win = sys.platform == "darwin", os.name == "nt"
     arch = platform.machine().lower()
@@ -136,8 +136,10 @@ def package(folder):
 
 def main():
     os.environ.update(PYTHONDONTWRITEBYTECODE="1",PIP_DISABLE_PIP_VERSION_CHECK="1",UV_NO_PROGRESS="1")
-    folder = ROOT/"build"
-    folder.mkdir(exist_ok=True)
+    # The MacBook's internal disk is nearly full. CONDUCTOR_BUILD_DIR keeps the
+    # virtualenv, PyInstaller work, and the zip on another volume.
+    folder = Path(os.environ.get("CONDUCTOR_BUILD_DIR", ROOT / "build")).expanduser().resolve()
+    folder.mkdir(exist_ok=True, parents=True)
     if len(sys.argv) == 2 and sys.argv[1] == "--prepared":
         package(folder)
         return

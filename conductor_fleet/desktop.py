@@ -23,9 +23,10 @@ MIMES = {"index.html": "text/html; charset=utf-8", "style.css": "text/css; chars
 class Desktop:
     def __init__(self, config, privacy, project=None):
         self.config = config
+        self.client = config.get("client") is True
         self.monitor = observation.Monitor(config)
         self.lens = mask.Mask(config) if privacy else None
-        self.space = spaceview.Watch(config, self.monitor, privacy)
+        self.space = spaceview.Watch(config, self.monitor, privacy or self.client)
         self.project = projects.identity(str(project.resolve())) if project else None
         self.token = secrets.token_urlsafe(32)
         self.limit = threading.BoundedSemaphore(1)
@@ -35,7 +36,11 @@ class Desktop:
     def view(self):
         result = self.monitor.read()
         for h in result["hosts"]:
-            h["kind"] = self.config.get("machines", {}).get(h["name"], {}).get("kind", "computer")
+            record = self.config.get("machines", {}).get(h["name"], {})
+            h["kind"] = record.get("kind", "computer")
+            detail = record.get("detail")
+            if isinstance(detail, str) and detail.strip() and len(detail) <= 80:
+                h["detail"] = detail.strip()
         focus = self.project
         result["space"] = self.space.view(result)
         if not self.lens:
@@ -51,7 +56,13 @@ class Desktop:
             focus = self.lens._project(focused["name"]) if focused else None
         result.update(version=__version__, currentProject=focus,
                       router=bool(self.config.get("router")), advise=bool(self.config.get("advise")),
-                      privacy=bool(self.lens))
+                      privacy=bool(self.lens), client=self.client)
+        from . import decisions
+        try:
+            journal = () if self.lens else decisions.recent()
+        except (OSError, ValueError):
+            journal = ()
+        result["decisions"] = decisions.feed(result, journal, hide_notes=bool(self.lens))
         return result
 
     def plan(self, data):
@@ -68,6 +79,11 @@ class Desktop:
             with closing(store.connect()) as db:
                 result = planning.plan(self.config, Path(item["root"]), data.get("brief"), hosts,
                                        store.history(db), ask=data.get("ask") is True)
+                try:
+                    from . import decisions
+                    decisions.remember(db, decisions.from_plan(result))
+                except (OSError, ValueError, TypeError):
+                    pass
             return self.lens.plan(result) if self.lens else result
         finally:
             self.limit.release()
@@ -135,11 +151,13 @@ class Request(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 return self.respond(400, {})
             if method == "plan":
+                if self.server.app.client:
+                    return self.respond(403, {})
                 self.respond(200, self.server.app.plan(data))
             elif method == "apply-update":
                 from . import updates
                 app = self.server.app
-                if app.lens or app.restarting or not app.limit.acquire(blocking=False):
+                if app.client or app.lens or app.restarting or not app.limit.acquire(blocking=False):
                     return self.respond(403, {})
                 try:
                     if app.space.detail.get("status") == "Preparing space":
@@ -153,7 +171,7 @@ class Request(BaseHTTPRequestHandler):
             elif method == "submit":
                 from . import recipes
                 app = self.server.app
-                if app.lens or app.restarting or not app.limit.acquire(blocking=False):
+                if app.client or app.lens or app.restarting or not app.limit.acquire(blocking=False):
                     return self.respond(403, {})
                 try:
                     view = app.monitor.read()
@@ -165,7 +183,7 @@ class Request(BaseHTTPRequestHandler):
             elif method == "editor-links":
                 from . import registration
                 app = self.server.app
-                if app.lens or app.restarting or not app.limit.acquire(blocking=False):
+                if (app.client and data) or app.lens or app.restarting or not app.limit.acquire(blocking=False):
                     return self.respond(403, {})
                 try:
                     if data:
@@ -178,7 +196,7 @@ class Request(BaseHTTPRequestHandler):
             elif method == "accounts":
                 from . import accounts
                 app = self.server.app
-                if app.lens or data.keys() != {"enabled"} or not app.limit.acquire(blocking=False):
+                if app.client or app.lens or data.keys() != {"enabled"} or not app.limit.acquire(blocking=False):
                     return self.respond(403, {})
                 try:
                     if data["enabled"] is not bool(app.config.get("discoverPlans")):
@@ -188,7 +206,7 @@ class Request(BaseHTTPRequestHandler):
                 finally:
                     app.limit.release()
             elif method == "storage-policy":
-                if self.server.app.lens:
+                if self.server.app.client or self.server.app.lens:
                     return self.respond(403, {})
                 value = spaceview.policy(self.server.app.config, data)
                 self.server.app.space.wake.set()
@@ -243,7 +261,7 @@ def open_window(config, args):
     srv, url = server(app)
     app.monitor.start()
     app.space.start()
-    if not args.privacy and config.get("backend", "native") == "native":
+    if not args.privacy and config.get("client") is not True and config.get("backend", "native") == "native":
         def process_queue():
             while not app.monitor.stopped.is_set():
                 coordinator.drain(config, stop=app.monitor.stopped)

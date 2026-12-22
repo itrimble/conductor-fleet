@@ -81,6 +81,22 @@ class Advisor(unittest.TestCase):
             self.assertEqual(planning.preference({"router":"http://127.0.0.1:9999"}, {}), {})
             run.assert_not_called()
 
+    def test_planner_stays_on_the_designated_machine(self):
+        laptop = {"name": "mbp", "plannerHost": "aimacmini", "advise": True,
+                  "router": "http://127.0.0.1:18150"}
+        with patch.object(planning, "local_call") as call, patch("subprocess.run") as run:
+            self.assertEqual(planning.models(laptop), [])
+            with self.assertRaises(ValueError):
+                planning.advise(laptop, model.workload({}))
+            self.assertEqual(planning.preference(laptop, {}), {})
+            call.assert_not_called()
+            run.assert_not_called()
+        mini = {"name": "aimacmini", "plannerHost": "aimacmini",
+                "plannerEndpoint": "http://127.0.0.1:8090", "router": "http://127.0.0.1:18150"}
+        with patch.object(planning, "local_call", return_value={}) as call:
+            self.assertEqual(planning.models(mini), [])
+            self.assertEqual(call.call_args.args[0], "http://127.0.0.1:8090")
+
 
 class ManagedStorage(unittest.TestCase):
     def test_preserve_quarantine(self):

@@ -18,6 +18,8 @@ const slate = ["#496678","#2a4352","#152a37","#67849a"];
 const coal = ["#223b4a","#142b37","#0d202d","#426275"];
 const cool = ["#6eb5ca","#397485","#204b61","#b8eff5"];
 const shadow = ["#162f3c","#0c1c27","#0e222f","#244355"];
+// Citrus is the thin notebook's yellow-green finish. The lamp color stays separate.
+const citrus = ["#e4ee78","#c5d24a","#8ea326","#f6f9b4"];
 const lamp = c => [c,c,c,c];
 const plane = (x,y,a,b,z) => [[x,y,z],[x+a,y,z],[x+a,y+b,z],[x,y+b,z]];
 function block(x,y,w,d,z,h,palette=steel) {
@@ -42,27 +44,45 @@ const foot = (tint,selected) => {
 const bolts = (x,y,w,d,z) => plane(x,y,w,d,z).map(([a,b])=>
   circle(a,b,z,2,"#688599")+circle(a+.3,b-.3,z+.5,1,"#152e3b")).join("");
 function mini(c){
-  return center(48,48,-4,4,coal)+center(64,64,0,21,steel)
-    +edge([[-32,32,3],[32,32,3],[32,-32,3]],"#354a5e",1.1)
-    +repeat(2,i=>edge([[-23+11*i,32.2,12],[-17+11*i,32.2,12]],"#122833",3.6))
-    +vent(-1,32.3,14,5,2.2,4)
-    +edge([[21,32.2,12],[23,32.2,12]],c,3)
-    +edge([[32,-24,9],[32,23,9]],"#293d4a",2)
-    +circle(0,0,21.4,10,"#7594a8")+circle(0,0,22,6,"#aac3d3");
+  // Small square desktop: flat top, two front ports, no mark on the lid.
+  return center(40,40,-3,3,coal)+center(50,50,0,26,steel)
+    +edge([[-25,25,2],[25,25,2],[25,-25,2]],"#354a5e",1.1)
+    +edge([[-16,25.2,9],[-7,25.2,9]],"#122833",3.4)
+    +edge([[2,25.2,9],[11,25.2,9]],"#122833",3.4)
+    +edge([[16,25.2,11],[20,25.2,11]],c,3)
+    +edge([[25,-16,12],[25,16,12]],"#293d4a",2);
+}
+function notebook(c,skin,box){
+  const {x,y,w,d,base,rows,cols,key,screen,bezel,glass,track,notch}=box;
+  const gap=(w-18)/cols, rowH=(d*.46)/rows;
+  const keys=repeat(rows,row=>repeat(cols,col=>
+    face(plane(x+8+col*gap,y+5+row*rowH,gap-1,rowH-1.15,base-1.2),key)));
+  const top=y-5, lip=y+1, far=screen;
+  const panel=face([[x+1,lip,base],[x+w-1,lip,base],[x+w-1,top,far],[x+1,top,far]],bezel,skin[3],2.3)
+    +edge([[x+1,top,far],[x+w-1,top,far],[x+w-1,lip,base]],skin[3],1.15)
+    +face([[x+5,lip+.3,base+4],[x+w-5,lip+.3,base+4],[x+w-5,top+.6,far-5],[x+5,top+.6,far-5]],glass);
+  const camera=notch?face([[x+w/2-5,top+.5,far-5],[x+w/2+5,top+.5,far-5],
+    [x+w/2+4,top+1.3,far-12],[x+w/2-4,top+1.3,far-12]],bezel):"";
+  const lines=repeat(6,i=>{
+    const v=far-10-i*((far-base-16)/6);
+    const t=lip+.6+(far-5-v)*.09;
+    return edge([[x+14+(i%3)*4,t,v],[x+14+(i%3)*4+[22,30,12,18,26,14][i],t,v]],
+      [c,skin[3],"#8bacbf","#fcbe86"][i%4],1.5);
+  });
+  return block(x,y,w,d,-2,base,skin)+keys+panel+camera+lines
+    +face(plane(x+w*.34,y+d*.62,w*.32,d*.22,base-1.6),track,skin[3])
+    +edge([[x+w,y+d*.35,1],[x+w,y+d*.55,1]],c,2.3);
+}
+function portable(c){
+  // Thin notebook, notchless, with a color-matched deck and feet.
+  const body=notebook(c,citrus,{x:-35,y:-20,w:70,d:44,base:4,rows:4,cols:11,
+    key:"#dce86a",screen:50,bezel:"#b7c63f",glass:"#173c4a",track:"#f3f8b0",notch:false});
+  return body+block(-29,20,9,3.2,-2,2,citrus)+block(20,20,9,3.2,-2,2,citrus);
 }
 function laptop(c){
-  const keys=repeat(5,row=>repeat(12,col=>face(plane(-33+col*5.6,-18+row*5.25,4.6,4.1,4),"#314858")));
-  const panel=face([[-40,-23,4],[40,-23,4],[40,-29,59],[-40,-29,59]],"#122631","#a3bbca",2.6)
-    +edge([[-40,-29,59],[40,-29,59],[40,-23,4]],"#e0edf4",1.3)
-    +face([[-36,-23.7,9],[36,-23.7,9],[36,-28.5,54],[-36,-28.5,54]],"#173c4a")
-    +face([[-36,-23.7,9],[-21,-23.7,9],[-21,-28.5,54],[-36,-28.5,54]],"#275469")
-    +repeat(8,i=>{
-      const v=49-4.6*i, t=-23.4-(v-6)*.107, start= -16 + (i%3)*3;
-      return edge([[start,t,v],[start+[24,33,12,15,25,35,29,9][i],t,v]], [c,"#8bacbf","#fcbe86","#6494ab"][i%4],1.7)
-        +edge([[-33,t,v],[-25+i%3,t,v]],"#7896aa",1.3);
-    });
-  return block(-41,-24,82,54,-2,5,steel)+keys+face(plane(-13,11,26,14,3.6),"#91abbe","#e2edf4")
-    +panel+edge([[41,10,.5],[41,18,.5]],"#19334a",2);
+  // Thicker notched notebook. The metal stays the scene aluminum.
+  return notebook(c,steel,{x:-43,y:-26,w:86,d:56,base:7,rows:5,cols:13,
+    key:"#314858",screen:64,bezel:"#122631",glass:"#173c4a",track:"#91abbe",notch:true});
 }
 function compute(c){
   return center(51,51,-4,4,coal)+center(62,62,0,28,slate)+center(64,64,28,6,cool)
@@ -107,7 +127,7 @@ function nas(c){
     +repeat(7,i=>edge([[38,14,35-i*4],[38,-14,35-i*4]],"#10212c",1.8))
     +edge([[-29,-13,49.5],[27,-13,49.5]],"#869fad",.9);
 }
-const shapes={laptop,portable:laptop,mini,compute,tower,nas,computer:compute};
+const shapes={laptop,portable,mini,compute,tower,nas,computer:compute};
 const locations=[
   [458,105],[206,159],[714,159],[118,322],[822,322],[305,425],[635,425]
 ];

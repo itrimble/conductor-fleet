@@ -6,7 +6,7 @@ from threading import Lock
 CAUSES = ("RAM short by", "Disk short by", "Memory pressure", "Disk reserve", "Requires macOS", "Requires Linux",
           "Requires Windows", "Platform mismatch", "Unreachable", "CPU busy", "Maintenance", "Lab is busy",
           "Missing tools", "Local work active", "All slots in use", "Waiting for receipt", "Thermal pressure",
-          "Not available")
+          "Not available", "runaway process")
 
 
 class Mask:
@@ -76,8 +76,12 @@ class Mask:
             host["name"] = self._host(host["name"])
             host["models"] = ["Local model" for _ in host["models"]]
             host["tools"] = []
+            for item in host.get("runaways") or []:
+                item["label"] = "A process"
+                item.pop("pid", None)
             host["reason"] = "No reading" if not host.get("online") else ""
             host["volume"] = None
+            host.pop("detail", None)
         for t in state["tasks"]:
             t["id"] = self._task(t["id"])
             t["project"] = self._project(t["project"])
@@ -86,6 +90,15 @@ class Mask:
             if t["step"] not in ("linux build", "macOS build", "windows build", "Fleet build"):
                 t["step"] = "Project task"
             t["reason"] = ""
+            t["explanation"] = ""
+            direction = t.get("direction")
+            if isinstance(direction, dict):
+                direction["why"] = ""
+                direction["preferredHost"] = self._host(direction.get("preferredHost"))
+                direction["fallbacks"] = [self._host(host) for host in direction.get("fallbacks") or []]
+                for item in direction.get("considered") or []:
+                    if isinstance(item, dict):
+                        item["host"] = self._host(item.get("host"))
         for p in state["projects"]:
             p["name"] = self._project(p["name"])
             p["id"] = p["name"] if p.get("local") else None

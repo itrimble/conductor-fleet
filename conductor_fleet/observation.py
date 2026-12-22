@@ -13,7 +13,8 @@ OPEN = ("queued", "reserved", "staging", "running", "collecting", "uncertain", "
 MAX_AGE = 90
 SAFE_PRESSURE = {"RAM reserve", "memory pressure", "disk reserve", "working drive reserve",
                  "thermal pressure", "CPU pressure", "CPU busy", "active swapping", "storage integrity review",
-                 "direct build", "reserved locally", "broker disconnected", "no memory reading"}
+                 "direct build", "reserved locally", "broker disconnected", "no memory reading",
+                 "runaway process"}
 
 
 def peer_inventory(alias, config, tails):
@@ -96,8 +97,8 @@ def details(db):
     for row in rows:
         spec = json.loads(row["spec"])
         receipt = store.get_receipt(db, row["id"])
-        decision = db.execute("SELECT alternatives FROM decision WHERE task=? ORDER BY seq DESC LIMIT 1",
-                              (row["id"],)).fetchone()
+        decision = db.execute("""SELECT alternatives, explanation, at FROM decision
+                              WHERE task=? ORDER BY seq DESC LIMIT 1""", (row["id"],)).fetchone()
         launched = db.execute("SELECT started FROM run WHERE task=?", (row["id"],)).fetchone()
         active.append({"id": row["id"], "project": row["name"], "step": row["step"],
                        "editor": spec.get("editor", "CLI"), "host": row["host"], "pin": spec.get("pin"),
@@ -105,7 +106,9 @@ def details(db):
                        "started": launched[0] if launched else None, "phase": row["state"].capitalize(),
                        "reason": row["reason"], "memory": spec["memory"], "disk": spec["disk"],
                        "sourceBytes": spec.get("source_bytes", 0),
-                       "alternatives": json.loads(decision[0]) if decision else [],
+                       "explanation": decision["explanation"] if decision else "",
+                       "decidedAt": decision["at"] if decision else None,
+                       "alternatives": json.loads(decision["alternatives"]) if decision else [],
                        "receipt": {**{k: receipt[k] for k in ("check", "elapsed", "exit", "verified")},
                                    "outputs": len(receipt["outputs"])} if receipt else None})
     return active

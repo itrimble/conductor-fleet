@@ -77,7 +77,7 @@ def present(url, owner):
                A.NSWindowStyleMaskMiniaturizable | A.NSWindowStyleMaskResizable)
     window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(frame, options,
                                                                            A.NSBackingStoreBuffered, False)
-    window.setTitle_("Conductor")
+    window.setTitle_("Conductor Client" if getattr(owner, "client", False) else "Conductor")
     window.setReleasedWhenClosed_(False)
     window.setContentMinSize_(A.NSMakeSize(420, 480))
     window.setDelegate_(delegate)

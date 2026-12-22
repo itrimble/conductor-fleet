@@ -78,6 +78,13 @@ def blockers(host, spec, reserved, now):
     missing = set(spec.get("requires", ())) - set(host.get("tools", ()))
     if missing:
         reasons.append("missing " + ", ".join(sorted(missing)))
+    needed = sorted({item for item in spec.get("capabilities") or () if isinstance(item, str) and item})
+    if needed:
+        # A host that has not reported a card is treated as having none, so a
+        # special toolchain cannot land on an old or silent machine.
+        absent = [item for item in needed if item not in set(host.get("capabilities") or ())]
+        if absent:
+            reasons.append("missing capability " + ", ".join(absent))
     if host.get("syncBlock"):
         reasons.append(host["syncBlock"])
     if host.get("pressure"):

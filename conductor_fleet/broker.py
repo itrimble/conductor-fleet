@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import projects
+from . import capabilities, projects
 from .settings import check_name, GIB
 
 ACTIVE = {"reserved", "running", "staging", "collecting", "cancelling"}
@@ -148,6 +148,7 @@ def alternatives(items):
 
 
 def task_summary(config, job):
+    from .decisions import project_direction
     spec = job.get("spec") or {}
     choices = alternatives(spec.get("decisions") or [])
     times = [p.get("at") for p in spec.get("phaseHistory", []) if p.get("phase") == "staging"]
@@ -169,6 +170,7 @@ def task_summary(config, job):
             "supervisorLate": (job.get("supervision") or {}).get("state") == "stale",
             "reason": why, "memory": spec.get("memory_bytes", 0), "disk": spec.get("disk_bytes", 0),
             "sourceBytes": spec.get("source_bytes", 0), "alternatives": choices,
+            "direction": project_direction(spec),
             "receipt": receipt_summary(config, job) if state in ("succeeded", "failed") else None}
 
 
@@ -190,6 +192,8 @@ def host_summary(alias, machine, snapshot, config):
     floor = max(15_000_000_000, min(80_000_000_000, int((machine.get("disk_total_bytes") or 0) * .08)))
     budget = max(0, disk - floor - footprint)
     tools = machine.get("tools", {})
+    present = sorted(name for name, path in tools.items() if path)
+    skills = capabilities.card(machine.get("os_family") or fleet.get("os") or "", present)["skills"]
     held = alias in (snapshot.get("maintenance") or {})
     readings = machine.get("at", 0)
     pressure = []
@@ -214,8 +218,11 @@ def host_summary(alias, machine, snapshot, config):
     if snapshot.get("degraded"):
         pressure.append("broker disconnected")
     editors = sorted({editor_name(e.get("harness")) for e in machine.get("agentSessions", [])})
-    return {"name": alias, "label": fleet.get("label", alias), "os": machine.get("os_family", fleet.get("os")),
-            "tools": sorted(name for name, path in tools.items() if path),
+    detail = fleet.get("detail")
+    return {"name": alias, "label": fleet.get("label", alias),
+            "detail": detail.strip() if isinstance(detail, str) and detail.strip() and len(detail) <= 80 else "",
+            "os": machine.get("os_family", fleet.get("os")),
+            "tools": present, "capabilities": skills,
             "online": not machine.get("offline") and bool(readings), "at": readings,
             "local": alias == config["name"], "paused": held, "editors": editors,
             "sessions": len(machine.get("agentSessions") or []), "totalMemory": total, "memory": available,

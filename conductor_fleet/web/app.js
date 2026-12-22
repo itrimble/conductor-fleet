@@ -2,9 +2,9 @@ import {connections,editorsFor,taskList,review,submit} from "./tasks.js";
 import {paint} from "./map.js";
 import {e,status,icon,timeOf,seq,row,chip,empty,running,pending,label,machines,machineLine,machinePanel,
   machineDetails,queue,jobDetail,why,blockers,preferences,moveHistory,storageView,volumeDetails,network,sessionDetails,
-  projectsView,activity,planView} from "./views.js";
+  projectsView,activity,planView,decisionsView,decisionDetail} from "./views.js";
 const $=id=>document.getElementById(id);
-const title={fleet:"Fleet",network:"Network",storage:"Storage",activity:"Activity",projects:"Projects"};
+const title={fleet:"Fleet",decisions:"Decisions",network:"Network",storage:"Storage",activity:"Activity",projects:"Projects"};
 let screen="fleet", state, nodes=[], selected="", scope="", page=0, list=false;
 let signature="", chosen=false, query="", filter="all", stale=false, generation=0;
 const reduced=matchMedia("(prefers-reduced-motion: reduce)");
@@ -98,7 +98,7 @@ function showMap(s){
 }
 function secondary(s){
   content("content",screen==="projects"?projectsView(s,query,filter):screen==="network"?network(s):
-    screen==="storage"?storageView(s):activity(s,query,filter));
+    screen==="storage"?storageView(s):screen==="decisions"?decisionsView(s,query,filter):activity(s,query,filter));
 }
 function counts(s){
   const online=s.hosts.filter(h=>h.online&&!h.stale).length;
@@ -113,6 +113,10 @@ function counts(s){
     case "projects":return `${seq(s.projects.filter(p=>p.local).length,"folder")} here · ${s.projects.filter(p=>p.hosts.length>1).length} on multiple machines`;
     case "storage":return `${seq(s.volumes.length,"mount")} observed · ${issues} at reserve`;
     case "network":return `${online} computers online · ${seq(s.sync.length,"sync session")} · ${seq(conflicts,"conflict")}`;
+    case "decisions":{
+      const live=(s.decisions?.live||[]).length, past=(s.decisions?.history||[]).length;
+      return `${seq(live,"live update")} · ${seq(past,"recorded decision")}`;
+    }
     default:return `${seq(s.tasks.filter(j=>j.receipt?.verified).length,"receipt")} verified on this computer`;
   }
 }
@@ -144,7 +148,8 @@ function render(){
     s.unavailable.length?"Inventory unavailable for "+s.unavailable.map(a=>label(s,a)).join(", ")+".":"";
   if($("warning").textContent!==warning)$("warning").textContent=warning;
   $("warning").hidden=!warning;
-  $("foot").textContent=[s.backend,s.privacy?"Presentation mode":"",seq(s.models.length,"local model")].filter(Boolean).join(" · ");
+  $("plan").hidden=Boolean(s.client);
+  $("foot").textContent=[s.backend,s.privacy?"Presentation mode":"",s.client?"Client":"",seq(s.models.length,"local model")].filter(Boolean).join(" · ");
   $("last").textContent=s.inventoryAt?"Inventory checked "+timeOf(s.inventoryAt):"Reading inventory…";
   if(screen==="fleet")showMap(s); else secondary(s);
 }
@@ -160,7 +165,8 @@ function go(){
   $("secondary").hidden=screen==="fleet";
   query="";filter="all";
   const group=screen==="projects"?{all:"All projects",local:"On this computer",shared:"Multiple machines",review:"Check sync"}:
-    screen==="activity"?{all:"All outcomes",active:"Open",verified:"Verified receipts",succeeded:"Passed",failed:"Failed"}:null;
+    screen==="activity"?{all:"All outcomes",active:"Open",verified:"Verified receipts",succeeded:"Passed",failed:"Failed"}:
+    screen==="decisions"?{all:"All decisions",open:"Open",model:"Model",rules:"Rules-only"}:null;
   $("filters").hidden=!group;
   $("filters").innerHTML=!group?"":`<input type="search" id="search" placeholder="Search ${screen}" aria-label="Search ${screen}">
     <select id="filter" aria-label="Filter ${screen}">${Object.entries(group).map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select>`;
@@ -190,6 +196,7 @@ async function refresh(){
   updateConnections();
 }
 function openPlan(){
+  if(state?.client)return;
   const local=state.projects.filter(p=>p.local).sort((a,b)=>a.name.localeCompare(b.name));
   $("project").innerHTML=local.map(p=>`<option value="${e(p.id)}">${e(p.name)}</option>`).join("");
   const current=local.find(p=>p.name===scope);
@@ -223,7 +230,7 @@ async function preview(event){
 
 function manageStorage(){
   modal("Manage storage",preferences(state));
-  if(state.privacy)return;
+  if(state.privacy||state.client)return;
   const form=$("care");
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -251,6 +258,11 @@ function accountDetails(access){
     access.runs.map(r=>row(r.profile,r.state+(r.run?" · "+r.run:""))).join("");
 }
 function setupAccess(){
+  if(state.client){
+    modal("Coding accounts",accountDetails(state.access)+
+      `<p class="explain">This Mac is a client. Account checks stay on the Conductor machine.</p>`);
+    return;
+  }
   modal("Coding accounts",`<p class="explain">With your permission, Conductor asks installed tools for sign-in status, subscription tier and usage limits. Their status commands may contact the provider.</p>
     <label class="choose"><input id="allow-accounts" type="checkbox" ${state.access.enabled?"checked":""}>
     <span><strong>Allow account checks</strong><small>Save only the current readings on this computer. Switch off to clear them.</small></span></label>
@@ -365,6 +377,7 @@ async function manageEditors(){
 function settings(){
   const s=state;
   modal("Conductor",row("Version",s.version)+row("Scheduler",s.backend)+row("This computer",label(s,s.local))+
+    row("Role",s.client?"Client. View only.":"Conductor")+
     row("Presentation mode",s.privacy?"On":"Off")+row("Local planner",s.router?"Configured":"Off")+
     s.models.map(m=>row(m.id,m.hosts.map(a=>label(s,a)).join(", ")||"No worker")).join("")+
     "<h3>Editor connections</h3>"+connections(s)+
@@ -380,7 +393,7 @@ function settings(){
       const update=await api("check-update",{});
       if(!update.available){target.textContent="You have the latest release.";return}
       target.textContent="Version "+update.version+" is available. The release signature is verified.";
-      if(!s.privacy&&update.installable){
+      if(!s.privacy&&!s.client&&update.installable){
         target.textContent+=" Install while idle. Conductor keeps the previous version and backs up settings and the queue.";
         const install=document.createElement("button");
         install.className="primary";
@@ -412,7 +425,7 @@ function pick(event){
   const data=button.dataset;
   if(!state)return;
   if(button.id==="settings")settings();
-  if(button.id==="editor-links"&&!state.privacy)manageEditors();
+  if(button.id==="editor-links"&&!state.privacy&&!state.client)manageEditors();
   if(data.openEditor){$("details").close();focusProject(data.openEditor)}
   if(data.reviewTask&&!state.privacy){
     const task=state.saved?.find(t=>t.id===data.reviewTask&&t.project===$("project").value);
@@ -423,7 +436,7 @@ function pick(event){
     }
   }
   if(button.id==="access"&&state.access)setupAccess();
-  if(button.id==="plan")openPlan();
+  if(button.id==="plan"&&!state.client)openPlan();
   if(data.node){
     selected=data.node;
     showMap(state);
@@ -438,6 +451,14 @@ function pick(event){
   if(data.job){
     const item=state.tasks.find(j=>j.id===data.job);
     if(item)modal(item.project,jobDetail(item,state));
+  }
+  if(data.live!==undefined){
+    const row=state.decisions?.live?.[Number(data.live)];
+    if(row)modal(row.kind==="editor"?row.editor:row.project,decisionDetail(row,state));
+  }
+  if(data.decision!==undefined){
+    const row=state.decisions?.history?.[Number(data.decision)];
+    if(row)modal(row.project||"Decision",decisionDetail(row,state));
   }
   if(data.focus)focusProject(data.focus);
   if(data.relief!==undefined)manageStorage();

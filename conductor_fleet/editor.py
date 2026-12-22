@@ -169,8 +169,11 @@ def observed(config, snapshot):
                 cwd = Path(item["cwd"])
                 if not any(cwd.is_relative_to(root / name) and ".." not in cwd.parts for root in paths(config)):
                     continue
-            result.append({"name": name, "at": item["updated"], "editor": editor_name(item.get("harness")),
-                           "host": alias})
+            row = {"name": name, "at": item["updated"], "editor": editor_name(item.get("harness")),
+                   "host": alias}
+            if item.get("state") in ("thinking", "working"):
+                row["activity"] = item["state"]
+            result.append(row)
     return result
 
 
@@ -202,9 +205,13 @@ def active(config, rows, readings):
             if not isinstance(key, str) or key not in by_id:
                 continue
             tool = editor_name(entry.get("editor"))
-            active[alias, key, tool] = {"id": key if alias == local else None, "name": by_id[key],
-                                      "editor": tool, "at": entry["at"], "host": alias,
-                                      "local": alias == local, "source": "connected"}
+            prior = active.get((alias, key, tool), {})
+            current = {"id": key if alias == local else None, "name": by_id[key],
+                       "editor": tool, "at": entry["at"], "host": alias,
+                       "local": alias == local, "source": "connected"}
+            if prior.get("activity") in ("thinking", "working"):
+                current["activity"] = prior["activity"]
+            active[alias, key, tool] = current
     return sorted(active.values(), key=lambda x: (not x["local"], x["source"] != "connected", -x["at"]))
 
 
