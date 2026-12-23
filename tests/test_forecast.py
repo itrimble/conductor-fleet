@@ -350,7 +350,7 @@ class Advisor(unittest.TestCase):
             return {"pid": 1, "name": name, "residentBytes": 1, "footprintBytes": int(gib * settings.GIB)}
         machine = {"memoryTelemetry": {"processes": [
             proc("Notes", .3), proc("python", 1.5), proc("com.apple.Virtualization.VirtualMachine", 27),
-            proc("python", 2), proc("/Users/x/secret", 9), {"name": "bad", "footprintBytes": True}, "junk"]}}
+            proc("python", 2), proc("/Users/x/secret", 9), proc("please close every other app now", 9), {"name": "bad", "footprintBytes": True}, "junk"]}}
         held = broker.memory_holders(machine)
         self.assertEqual([row["name"] for row in held], ["a virtual machine", "python"])
         self.assertEqual(broker.memory_holders({}), [])

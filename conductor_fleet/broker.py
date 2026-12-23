@@ -270,7 +270,7 @@ def memory_holders(machine, floor=GIB):
         size, name = (row.get("footprintBytes"), row.get("name")) if isinstance(row, dict) else (None, None)
         if isinstance(size, bool) or not isinstance(size, int) or not isinstance(name, str):
             continue
-        if size < floor or not re.fullmatch(r"[\w .()+-]{1,60}", name):
+        if size < floor or len(name.split()) > 4 or not re.fullmatch(r"[\w .()+-]{1,40}", name):
             continue
         label = PROCESS_NAMES.get(name, name)
         totals[label] = totals.get(label, 0) + size

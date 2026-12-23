@@ -82,6 +82,7 @@ class Mask:
             host["reason"] = "No reading" if not host.get("online") else ""
             host["volume"] = None
             host.pop("detail", None)
+            host.pop("holding", None)
         for t in state["tasks"]:
             t["id"] = self._task(t["id"])
             t["project"] = self._project(t["project"])

@@ -11,12 +11,13 @@ class Privacy(unittest.TestCase):
             "volumes": [], "archives": [], "models": [],
             "hosts": [{"name": "mbp", "kind": "laptop", "label": "M4 Max 36 GB",
                        "detail": "14-inch M4 Max, 36 GB", "models": [], "online": True,
-                       "tools": ["xcode"]}],
+                       "tools": ["xcode"], "holding": [{"name": "Private App", "bytes": 9}]}],
         }
         host = Mask({}).present(state)["hosts"][0]
         self.assertNotIn("detail", host)
         self.assertEqual(host["label"], "Notebook")
         self.assertEqual(host["tools"], [])
+        self.assertNotIn("Private App", str(host))
 
 
 class PlanPrivacy(unittest.TestCase):
