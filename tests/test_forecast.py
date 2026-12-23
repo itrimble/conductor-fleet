@@ -1,6 +1,7 @@
 from conductor_fleet import broker, decisions, forecast as model, offload
 from conductor_fleet import placement, planning, settings, spaceview
 import os
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -133,7 +134,7 @@ class Advisor(unittest.TestCase):
         self.assertEqual(picked["host"], "strix2")
         self.assertEqual(picked["why"], "It has room.")
         self.assertEqual(call.call_args_list[-1].kwargs["token"], "local-planner-key")
-        self.assertEqual(call.call_args_list[-1].kwargs["timeout"], 180)
+        self.assertEqual(call.call_args_list[-1].kwargs["timeout"], planning.CHOICE_SECONDS)
         self.assertNotIn("local-planner-key", json.dumps(picked))
         self.assertNotIn("secret", json.dumps(call.call_args_list[-1].args[2]))
         bad = {"choices": [{"message": {"content": json.dumps({"host": "mbp", "why": "Closer."})}}]}
@@ -182,8 +183,13 @@ class Advisor(unittest.TestCase):
                     {"build"}, "Ornith-1.5-9B-oQ4e-mtp", "Use the quiet machine")), \
                     patch.object(planning, "choose_host", side_effect=ValueError("down")):
                 missed = planning.plan(mini, root, "build the app", hosts, ask=True)
-            self.assertIsNone(missed["steps"][0]["placement"]["selected"])
-            self.assertIn("did not choose", missed["steps"][0]["placement"]["explanation"])
+            self.assertEqual(missed["steps"][0]["placement"]["selected"], "a")
+            self.assertTrue(any("did not choose" in note for note in missed["notes"]))
+            with patch.object(planning, "propose", return_value=({"build"}, "m", "")), \
+                    patch.object(planning, "ask_planner") as ask:
+                alone = planning.plan(mini, root, "build the app", hosts[1:], ask=True)
+            self.assertEqual(alone["steps"][0]["placement"]["selected"], "b")
+            ask.assert_not_called()
             self.assertNotEqual(missed["planner"], "rules")
 
     def test_a_remote_planner_cannot_name_another_machine(self):
@@ -207,24 +213,24 @@ class Advisor(unittest.TestCase):
                                           {"os": "linux", "step": "build", "tools": ["python3"]})
         self.assertEqual(picked["host"], "strix2")
         command = run.call_args.args[0]
-        self.assertEqual(command[-1], "_choose")
+        self.assertTrue(command[-1].endswith("_choose"))
         self.assertNotIn("18150", json.dumps(command))
         sent = json.loads(run.call_args.kwargs["input"])
         self.assertEqual(sent["eligible"], ["strix1", "strix2"])
         self.assertNotIn("plannerToken", json.dumps(sent))
 
-    def test_the_broker_pins_the_model_host_or_does_not_launch(self):
+    def test_the_broker_pins_the_model_host_or_leaves_it_to_the_rules(self):
         spec = {"os": "linux", "step": "build", "memory": 2 * settings.GIB, "disk": settings.GIB,
                 "requires": ["python3"], "outputs": ["out"], "argv": ["make"], "pin": None}
         config = {"advise": True, "name": "aimacmini", "plannerHost": "aimacmini",
                   "backend": "buildctl", "buildctl": sys.executable}
-        row = self.ready("strix2")
-        row["tools"] = ["python3"]
+        rows = {name: {**self.ready(name), "tools": ["python3"]} for name in ("strix1", "strix2")}
+        fleet = {"machines": dict.fromkeys(rows, {}), "jobs": []}
         identity = "ab" * 8
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CONDUCTOR_HOME": folder}):
             with patch("conductor_fleet.observation.guard_all", return_value=None), \
-                    patch.object(broker, "status", return_value={"machines": {"strix2": {}}, "jobs": []}), \
-                    patch.object(broker, "host_summary", return_value=row), \
+                    patch.object(broker, "status", return_value=fleet), \
+                    patch.object(broker, "host_summary", side_effect=lambda alias, *_: rows[alias]), \
                     patch("conductor_fleet.planning.ask_planner", return_value={
                         "model": "Ornith-1.5-9B-oQ4e-mtp", "host": "strix2", "why": "It has room."}), \
                     patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
@@ -246,14 +252,13 @@ class Advisor(unittest.TestCase):
                 "project": "demo", "os": "linux", "hosts": ["mbp"], "decisions": [], "argv": ["make"]}})
             self.assertIsNone(other["direction"])
             with patch("conductor_fleet.observation.guard_all", return_value=None), \
-                    patch.object(broker, "status", return_value={"machines": {"strix2": {}}, "jobs": []}), \
-                    patch.object(broker, "host_summary", return_value=row), \
+                    patch.object(broker, "status", return_value=fleet), \
+                    patch.object(broker, "host_summary", side_effect=lambda alias, *_: rows[alias]), \
                     patch("conductor_fleet.planning.ask_planner", side_effect=ValueError(
-                        "The model is unavailable. Nothing was placed.")), \
-                    patch("subprocess.run") as blocked:
-                with self.assertRaises(ValueError):
-                    broker.invoke(config, Path(folder), spec, key="cd" * 8)
-                blocked.assert_not_called()
+                        "The model is unavailable.")), \
+                    patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as ruled:
+                broker.invoke(config, Path(folder), spec, key="cd" * 8)
+            self.assertNotIn("--host", ruled.call_args.args[0])
             with patch("conductor_fleet.observation.guard_all", return_value=None), \
                     patch.object(broker, "status") as status, \
                     patch("conductor_fleet.planning.ask_planner") as ask, \
@@ -285,26 +290,71 @@ class Advisor(unittest.TestCase):
         self.assertEqual(seen[0]["machines"], [{"name": "strix1", "cpuBusyPercent": 80.0},
                                                 {"name": "strix2", "cpuBusyPercent": 2.0}])
 
-    def test_the_model_is_released_only_when_nobody_is_using_it(self):
-        config = {"name": "mini", "plannerHost": "mini", "plannerEndpoint": "http://127.0.0.1:8000", "model": "m/x"}
-        state = {"active_requests": 0, "waiting_requests": 0}
-        row = {"id": "m/x", "loaded": True}
-        calls = []
+    def lab(self, **changes):
+        """A shared router with one model running on two boxes."""
+        box = {"online": True, "mode": "regular", "bench": [], "loading": [], "lock": "", "daily": {"model": "m"}}
+        health = {"boxes": {"box1": dict(box), "box2": dict(box)}, "busy": [], "in_use": [], "loads": [],
+                  "in_flight": [], "models": [{"id": "m", "host": "box1", "busy": False},
+                                              {"id": "m", "host": "box2", "busy": False}], **changes}
+        return health, {"data": [{"id": "m", "status": "running", "hosts": ["box1", "box2"]}]}
 
-        def reply(_base, path, payload=None, **_):
-            calls.append(path)
-            return {"/api/status": state, "/v1/models/status": {"models": [row]}}.get(path, {"status": "ok"})
+    def test_a_choice_shares_a_model_that_is_already_answering_someone(self):
+        config = {"name": "box2", "plannerHost": "box2", "plannerEndpoint": "http://127.0.0.1:18150", "model": "m"}
+        busy = [{"id": "m", "host": "box1", "busy": True}, {"id": "m", "host": "box2", "busy": True}]
+        health, catalog = self.lab(in_flight=[{"model": "m"}], models=busy)
+        chat = {"choices": [{"message": {"content": json.dumps({"why": "It is idle.", "host": "b"})}}]}
+        with patch.object(planning, "local_call", side_effect=[health, catalog]):
+            self.assertFalse(any(row["available"] for row in planning.models(config)))
+        with patch.object(planning, "local_call", side_effect=[health, catalog, chat]):
+            self.assertEqual(planning.choose_host(config, ["a", "b"], {"os": "any"})["host"], "b")
+        # A benchmark still owns its box.
+        for change in ({"in_use": ["box1", "box2"]}, {"loads": [{"model": "x"}]}):
+            health, catalog = self.lab(**change)
+            with patch.object(planning, "local_call", side_effect=[health, catalog]):
+                with self.assertRaises(ValueError):
+                    planning.choose_host(config, ["a", "b"], {"os": "any"})
 
-        with patch.object(planning, "local_call", side_effect=reply):
-            self.assertTrue(planning.release_model(config))
-            self.assertEqual(calls[-1], "/v1/models/m%2Fx/unload")
-            for change, value in (("active_requests", 1), ("active_requests", None)):
-                state[change] = value
-                self.assertFalse(planning.release_model(config))
-            state["active_requests"] = 0
-            row["pinned"] = True
-            self.assertFalse(planning.release_model(config))
-        self.assertEqual(sum(path.endswith("/unload") for path in calls), 1)
+    def test_a_standby_answers_when_the_first_planner_cannot(self):
+        config = {"name": "laptop", "plannerHost": "box2", "plannerStandby": ["box1", "box2"]}
+        good = subprocess.CompletedProcess([], 0, stdout=json.dumps({"model": "m", "host": "b", "why": "Idle."}))
+        down = subprocess.CompletedProcess([], 255, stdout="")
+        for first in (down, subprocess.TimeoutExpired("ssh", 60),
+                      subprocess.CompletedProcess([], 0, stdout="not json")):
+            with patch("conductor_fleet.connections.ssh", side_effect=lambda name, _config: ["ssh", name]), \
+                    patch("subprocess.run", side_effect=[first, good]) as run:
+                self.assertEqual(planning.ask_planner(config, ["a", "b"], {"os": "any"})["host"], "b")
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["box2", "box1"])
+        with patch("conductor_fleet.connections.ssh", side_effect=lambda name, _config: ["ssh", name]), \
+                patch("subprocess.run", return_value=down) as run:
+            with self.assertRaises(ValueError):
+                planning.ask_planner(config, ["a", "b"], {"os": "any"})
+        self.assertEqual(run.call_count, 2)
+        endpoint = {**config, "plannerEndpoint": "http://127.0.0.1:1"}
+        self.assertEqual(planning.planner_endpoint({**endpoint, "name": "box1"}), "http://127.0.0.1:1")
+        self.assertIsNone(planning.planner_endpoint(endpoint))
+
+    def test_two_jobs_with_one_machine_each_never_reach_the_model(self):
+        config = {"advise": True, "name": "laptop", "plannerHost": "box2"}
+        rows = {"mac": {**self.ready("mac"), "os": "macos"}, "box1": {**self.ready("box1"), "os": "linux"}}
+        base = {"step": "build", "memory": settings.GIB, "disk": settings.GIB, "requires": [], "outputs": []}
+        with patch.object(broker, "status", return_value={"machines": dict.fromkeys(rows, {}), "jobs": []}), \
+                patch.object(broker, "host_summary", side_effect=lambda alias, *_: rows[alias]), \
+                patch("conductor_fleet.planning.ask_planner") as ask:
+            with ThreadPoolExecutor(2) as pool:
+                picked = list(pool.map(lambda system: broker._model_host(
+                    config, {**base, "os": system}, "ab" * 8), ("macos", "linux")))
+        self.assertEqual(picked, ["mac", "box1"])
+        ask.assert_not_called()
+
+    def test_standby_planners_are_checked_names(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CONDUCTOR_HOME": folder}):
+            for value, valid in ((["box1"], True), ("box1", False), (["-oProxyCommand=x"], False)):
+                (Path(folder) / "settings.json").write_text(json.dumps({"plannerHost": "box2", "plannerStandby": value}))
+                if valid:
+                    self.assertEqual(settings.load()["plannerStandby"], value)
+                else:
+                    with self.assertRaises(ValueError):
+                        settings.load()
 
     def test_past_runs_count_only_finished_work_of_the_same_project(self):
         def job(state, project, seconds):

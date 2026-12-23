@@ -7,7 +7,7 @@ import statistics
 import subprocess
 import tempfile
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 import urllib.request
 
 from . import decision, placement, projects
@@ -28,6 +28,8 @@ PATTERNS = {"review": "review|plan|architecture|audit", "edit": "fix|create|add|
             "test": "test|validate|check|verify", "build": "compile|build", "render": "video|media|render",
             "package": "package|release|installer", "archive": "archive|backup|store"}
 MAX_REPLY = 2 * 1024 * 1024
+# A choice is short. Past this the fixed rules place the job instead.
+CHOICE_SECONDS = 45
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -59,16 +61,16 @@ def local_call(base, path, payload=None, token=None, timeout=None):
 def planner_endpoint(config):
     """Return the loopback planner, or nothing when this machine is not Conductor.
 
-    plannerHost is the machine allowed to plan. For Ian that is the Mac mini.
-    Any other machine refuses, including a request that would reach the Strix
-    lab router. The designated machine uses plannerEndpoint and does not fall
-    through to the lab router. Leaving plannerHost unset keeps the previous
-    router, so an install with no resident planner still behaves as before.
+    plannerHost is the machine asked first and plannerStandby lists the ones
+    asked when it cannot answer. Any other machine refuses. A planner uses its
+    own plannerEndpoint and does not fall through to the router. Leaving
+    plannerHost unset keeps the router, so an install with no designated
+    planner still behaves as before.
     """
     designated = config.get("plannerHost")
     if not designated:
         return config.get("router")
-    if config.get("name") != designated:
+    if config.get("name") not in planner_hosts(config):
         return None
     return config.get("plannerEndpoint")
 
@@ -99,7 +101,8 @@ def resident_models(config, health, catalog):
                               if isinstance(row, dict) and row.get("id") == chosen), None)}]
 
 
-def models(config):
+def models(config, shared=False):
+    """Models that can answer now. A shared request may join a model that is already serving others."""
     lab = planner_endpoint(config)
     if not lab:
         return []
@@ -126,8 +129,8 @@ def models(config):
             live = support.get((row["id"], host))
             if (b.get("online") is True and b.get("mode") in ("regular", "coding")
                     and b.get("bench") == [] and not b.get("loading") and not b.get("lock")
-                    and not b.get("exclusive") and host not in reserved and live and not live.get("busy")
-                    and not health.get("loads") and not health.get("in_flight")
+                    and not b.get("exclusive") and host not in reserved and live and not health.get("loads")
+                    and (shared or not (live.get("busy") or health.get("in_flight")))
                     and (health.get("coordination") or {}).get("healthy", True)):
                 approved.append(host)
             else:
@@ -313,7 +316,7 @@ def choose_host(config, names, summary):
     kept = _choice_summary(summary)
     facts = kept.pop("machines", {})
     machines = [{"name": name, **facts.get(name, {})} for name in seen]
-    active = [row for row in models(config) if row["available"] and (
+    active = [row for row in models(config, shared=True) if row["available"] and (
         row["id"] == config["model"] if config.get("model") else row["daily"])]
     if not active:
         raise ValueError("Waiting for the configured resident model")
@@ -339,7 +342,7 @@ def choose_host(config, names, summary):
         "chat_template_kwargs": {"enable_thinking": False},
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "host", "strict": True, "schema": schema}}},
-        token=planner_token(config), timeout=180)
+        token=planner_token(config), timeout=CHOICE_SECONDS)
     message = data["choices"][0]["message"]
     if not isinstance(message, dict):
         raise ValueError("The model named a machine that cannot take this job.")
@@ -351,68 +354,48 @@ def choose_host(config, names, summary):
     return {"model": model_id, "host": host, "why": why}
 
 
-def release_model(config):
-    """Free the planner's memory for a job. The server stays up and loads the model again when asked."""
-    designated = config.get("plannerHost")
-    if not designated:
-        return False
-    if config.get("name") != designated:
-        from . import connections
-        remote = "/Applications/Conductor.app/Contents/MacOS/Conductor"
-        try:
-            proc = subprocess.run([*connections.ssh(designated, config), remote, "_release"],
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
-            return proc.returncode == 0 and json.loads(proc.stdout).get("released") is True
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return False
-    endpoint, token = planner_endpoint(config), planner_token(config)
-    if not endpoint:
-        return False
-    try:
-        busy = local_call(endpoint, "/api/status", token=token)
-        # Another program may be using the server. Unloading would cut its answer off.
-        if any(busy.get(key) != 0 for key in ("active_requests", "waiting_requests")) or busy.get("models_loading"):
-            return False
-        rows = local_call(endpoint, "/v1/models/status", token=token).get("models") or []
-        row = next((row for row in rows if row.get("id") == config.get("model")), {})
-        if not row.get("loaded") or row.get("pinned") or row.get("is_loading"):
-            return False
-        path = "/v1/models/" + quote(row["id"], safe="") + "/unload"
-        return local_call(endpoint, path, {"reason": "job"}, token=token).get("status") == "ok"
-    except (OSError, ValueError, AttributeError):
-        return False
+def planner_hosts(config):
+    """The machines that may choose, in the order they are asked."""
+    first = config.get("plannerHost")
+    return list(dict.fromkeys([first, *(config.get("plannerStandby") or [])])) if first else []
+
+
+def _ask_remote(config, planner, payload):
+    from . import connections
+    # A Mac runs the app bundle. Linux runs the installed command.
+    app = "/Applications/Conductor.app/Contents/MacOS/Conductor"
+    remote = f'test -x {app} && exec {app} _choose; exec "$HOME/.local/bin/conductor" _choose'
+    proc = subprocess.run([*connections.ssh(planner, config), remote],
+                          input=json.dumps(payload), text=True, capture_output=True, timeout=CHOICE_SECONDS + 15)
+    if proc.returncode != 0:
+        raise ValueError("The model is unavailable.")
+    return json.loads(proc.stdout)
 
 
 def ask_planner(config, names, summary, identity=None):
-    """Ask the designated planner. Another router is not a substitute."""
-    designated = config.get("plannerHost")
-    if not designated:
-        raise ValueError("Waiting for the planner on this machine")
-    if config.get("name") == designated:
-        return choose_host(config, names, summary)
-    from . import connections
+    """Ask the designated planner, then each standby. No other machine is a substitute."""
     from .decisions import clean_thought
+    planners = planner_hosts(config)
+    if not planners:
+        raise ValueError("Waiting for the planner on this machine")
     payload = {"eligible": list(names), "summary": _choice_summary(summary)}
     if isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{16}", identity):
         payload["id"] = identity
-    remote = "/Applications/Conductor.app/Contents/MacOS/Conductor"
-    try:
-        proc = subprocess.run([*connections.ssh(designated, config), remote, "_choose"],
-                              input=json.dumps(payload), text=True, capture_output=True, timeout=180)
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError("The model is unavailable. Nothing was placed.") from exc
-    if proc.returncode != 0:
-        raise ValueError("The model is unavailable. Nothing was placed.")
-    try:
-        picked = json.loads(proc.stdout)
-    except ValueError as exc:
-        raise ValueError("The model is unavailable. Nothing was placed.") from exc
-    host = picked.get("host") if isinstance(picked, dict) else None
-    if host not in list(names):
-        raise ValueError("The model named a machine that cannot take this job.")
-    model_name = picked.get("model") if isinstance(picked.get("model"), str) else ""
-    why = clean_thought(picked.get("why") if isinstance(picked.get("why"), str) else "")
-    return {"model": model_name[:80], "host": host, "why": why}
+    for planner in planners:
+        try:
+            if config.get("name") == planner:
+                picked = choose_host(config, names, summary)
+            else:
+                picked = _ask_remote(config, planner, payload)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+            continue
+        host = picked.get("host") if isinstance(picked, dict) else None
+        if host not in list(names):
+            raise ValueError("The model named a machine that cannot take this job.")
+        model_name = picked.get("model") if isinstance(picked.get("model"), str) else ""
+        why = clean_thought(picked.get("why") if isinstance(picked.get("why"), str) else "")
+        return {"model": model_name[:80], "host": host, "why": why}
+    raise ValueError("The model is unavailable.")
 
 
 def classify(config, text):
@@ -496,7 +479,7 @@ def plan(config, root, text, hosts=(), history=(), ask=False, score=False, **con
         if "package" in wanted:
             wanted.add("build")
     placeable = ("test", "build", "render", "package")
-    surveys, chosen, failed = {}, {}, set()
+    surveys, chosen = {}, {}
     if ask and hosts and not waiting and not decision_record["refused"]:
         for key in ACTIVITIES:
             if key in wanted and key in placeable:
@@ -505,6 +488,9 @@ def plan(config, root, text, hosts=(), history=(), ask=False, score=False, **con
         for key, survey in surveys.items():
             facts = machine_facts(hosts, survey)
             if not facts:
+                continue
+            if len(facts) == 1:
+                chosen[key] = next(iter(facts))
                 continue
             sample = _spec_for(key, base_tools, base_caps)
             summary = {"os": sample["os"], "step": sample["step"],
@@ -519,9 +505,9 @@ def plan(config, root, text, hosts=(), history=(), ask=False, score=False, **con
                 if not model and picked.get("model"):
                     model = picked["model"]
             except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
-                failed.add(key)
-                if "The model did not choose a machine." not in notes:
-                    notes.append("The model did not choose a machine.")
+                note = "The model did not choose a machine. The fixed rules did."
+                if note not in notes:
+                    notes.append(note)
     steps = []
     for key in ACTIVITIES:
         if key not in wanted:
@@ -529,11 +515,7 @@ def plan(config, root, text, hosts=(), history=(), ask=False, score=False, **con
         spec = _spec_for(key, base_tools, base_caps)
         choice = None
         if hosts and not decision_record["refused"] and key in placeable:
-            if ask and key in failed:
-                base = surveys.get(key) or placement.decide(hosts, spec, history)
-                choice = {**base, "selected": None, "prediction": {},
-                          "explanation": "The model did not choose a machine."}
-            elif ask and key in chosen:
+            if ask and key in chosen:
                 choice = placement.decide(hosts, spec, history, choice=chosen[key])
             elif ask and key in surveys:
                 choice = surveys[key]

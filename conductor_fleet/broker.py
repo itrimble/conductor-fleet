@@ -51,7 +51,7 @@ def status(config, age=36):
 
 
 class Waiting(ValueError):
-    """The model or a machine is not ready yet. Asking again later can succeed."""
+    """No machine is ready yet. Asking again later can succeed."""
 
 
 def past_runs(jobs, project):
@@ -68,7 +68,7 @@ def past_runs(jobs, project):
 
 
 def _model_host(config, spec, identity, project=None):
-    """The resident model names one eligible machine. A failure does not rank one."""
+    """The machine to pin, or None to leave the choice to the broker's fixed rules."""
     from . import decisions, placement, planning
     snapshot = status(config)
     hosts = [host_summary(alias, machine, snapshot, config) for alias, machine in snapshot["machines"].items()]
@@ -83,12 +83,11 @@ def _model_host(config, spec, identity, project=None):
         lasting = all(any(b.startswith(never) for b in row["blockers"]) for row in survey["alternatives"])
         if lasting:
             raise ValueError(reason)
-        # An idle planner can be the only thing filling its own machine's memory.
-        short = ("RAM ", "memory pressure")
-        if any(row["host"] == config.get("plannerHost") and all(b.startswith(short) for b in row["blockers"])
-               for row in survey["alternatives"]):
-            planning.release_model(config)
         raise Waiting(reason)
+    if len(eligible) == 1:
+        # Nothing to choose, so no model is loaded or kept waiting.
+        print(f"Only {eligible[0]} can take this job now", file=sys.stderr, flush=True)
+        return eligible[0]
     summary = {"os": spec.get("os") or "any", "step": str(spec.get("step") or "build"),
                "memoryGiB": round(spec["memory"] / GIB, 1), "diskGiB": round(spec["disk"] / GIB, 1),
                "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)],
@@ -97,18 +96,17 @@ def _model_host(config, spec, identity, project=None):
         raise ValueError("Choose the computer that runs the model in Conductor's settings")
     try:
         picked = planning.ask_planner(config, eligible, summary, identity)
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
-        raise Waiting("The model is unavailable. Nothing was placed.") from exc
-    if picked.get("host") not in eligible:
-        raise ValueError("The model named a machine that cannot take this job.")
+        if picked.get("host") not in eligible:
+            raise ValueError("The model named a machine that cannot take this job.")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+        print("The model did not choose. The fixed rules place this job", file=sys.stderr, flush=True)
+        return None
     decisions.remember_choice(identity, picked)
-    if picked["host"] == config.get("plannerHost"):
-        planning.release_model(config)
     return picked["host"]
 
 
 def _await_model(config, spec, identity, project, wait):
-    """Ask until the model names a machine or the wait runs out. Nothing is placed without it."""
+    """Ask until a machine can take the job or the wait runs out."""
     until, pause, told = time.monotonic() + wait, 5, None
     while True:
         try:

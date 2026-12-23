@@ -92,6 +92,12 @@ def load():
         raise ValueError("Client mode is on or off")
     if data.get("plannerHost"):
         check_name(data["plannerHost"])
+    standby = data.get("plannerStandby")
+    if standby is not None:
+        if not isinstance(standby, list) or len(standby) > 8:
+            raise ValueError("Use a short list of standby planners")
+        for alias in standby:
+            check_name(alias)
     endpoint = data.get("plannerEndpoint")
     if endpoint not in (None, ""):
         addr = urlsplit(endpoint) if isinstance(endpoint, str) else None
