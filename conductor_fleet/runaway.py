@@ -21,6 +21,8 @@ SYSTEM_CPU = 10 * 60
 STOP_AFTER = 45 * 60
 STOP_RATIO = 0.8
 CHILD_CPU = 20.0
+# Windows has no SIGKILL; its SIGTERM already ends the process outright.
+HARD_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 KILL_AFTER = 8.0
 KEEP = ("omlx", "ollama", "buildctl", "conductor", "buildfleet", "mutagen", "rsync",
         "ffmpeg", "halogen", "gufo", "llama", "vllm", "comfy", "bench-run",
@@ -171,7 +173,7 @@ def watch(rows=None, killer=None, uid=None, now=None, ancestors=None, act=True):
         if sent is None:
             if killer(pid, signal.SIGTERM):
                 _sigterm_at[pid] = clock
-        elif clock - sent >= KILL_AFTER and killer(pid, signal.SIGKILL):
+        elif clock - sent >= KILL_AFTER and killer(pid, HARD_KILL):
             item["stopped"] = True
     for pid in [pid for pid in _sigterm_at if pid not in live]:
         _sigterm_at.pop(pid, None)

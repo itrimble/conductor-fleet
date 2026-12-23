@@ -73,7 +73,7 @@ class Runaway(unittest.TestCase):
         self.assertEqual(sent, [(7870, signal.SIGTERM)])
         sent.clear()
         runaway.watch([row(7870)], killer=killer, uid=501, now=100 + runaway.KILL_AFTER, ancestors={1})
-        self.assertEqual(sent, [(7870, signal.SIGKILL)])
+        self.assertEqual(sent, [(7870, getattr(signal, "SIGKILL", signal.SIGTERM))])
         stopped = runaway.watch([row(7870)], killer=killer, uid=501, now=200, ancestors={1})
         self.assertTrue(stopped[0]["stopped"])
 

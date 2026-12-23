@@ -4,6 +4,7 @@ import os
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -216,7 +217,7 @@ class Advisor(unittest.TestCase):
         spec = {"os": "linux", "step": "build", "memory": 2 * settings.GIB, "disk": settings.GIB,
                 "requires": ["python3"], "outputs": ["out"], "argv": ["make"], "pin": None}
         config = {"advise": True, "name": "aimacmini", "plannerHost": "aimacmini",
-                  "backend": "buildctl", "buildctl": "/bin/echo"}
+                  "backend": "buildctl", "buildctl": sys.executable}
         row = self.ready("strix2")
         row["tools"] = ["python3"]
         identity = "ab" * 8
@@ -233,7 +234,8 @@ class Advisor(unittest.TestCase):
             self.assertEqual(argv[argv.index("--host") + 1], "strix2")
             saved = json.loads((Path(folder) / "choices" / f"{identity}.json").read_text())
             self.assertEqual(saved["host"], "strix2")
-            self.assertEqual((Path(folder) / "choices" / f"{identity}.json").stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual((Path(folder) / "choices" / f"{identity}.json").stat().st_mode & 0o777, 0o600)
             self.assertNotIn("plannerToken", json.dumps(saved))
             shown = broker.task_summary(config, {"id": identity, "state": "queued", "host": "strix2", "spec": {
                 "project": "demo", "os": "linux", "hosts": ["strix2"], "decisions": [], "argv": ["make"]}})
