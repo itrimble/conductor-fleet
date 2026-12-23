@@ -130,7 +130,7 @@ class Scratch(unittest.TestCase):
         drives = [system, scratch, dict(system, role="archive", available=500 * GIB),
                   dict(scratch, writable=False, available=400 * GIB),
                   dict(scratch, duplicate=True, available=300 * GIB)]
-        with patch.object(probes, "statbar", return_value={}):
+        with patch.object(probes, "statbar", return_value={}), patch.object(probes.runaway, "watch", return_value=[]):
             self.assertEqual(probes.local(self.config, drives=drives)["disk"], 90 * GIB)
             self.assertEqual(storage.choose(drives, GIB), scratch)
             self.assertEqual(storage.choose(drives, 5 * GIB), system)
@@ -200,7 +200,8 @@ class Scratch(unittest.TestCase):
                    "free": 200 * GIB, "reserve": 40 * GIB, "writable": True}]
         sb = {"memory": {"pressure": "warning"}, "readiness": {"availableForJobBytes": 0}}
         with patch.object(probes, "statbar", return_value=sb), patch.object(
-                probes, "memory", return_value=(64 * GIB, 20 * GIB)):
+                probes, "memory", return_value=(64 * GIB, 20 * GIB)), patch.object(
+                probes.runaway, "watch", return_value=[]):
             result = probes.local(self.config, drives=drives)
         self.assertEqual(result["memory"], 0)
         self.assertIn("memory pressure", result["pressure"])
@@ -236,6 +237,25 @@ class Intelligence(unittest.TestCase):
             with patch.object(planning, "local_call", side_effect=[self.health, self.inventory, data]):
                 with self.assertRaises(ValueError):
                     planning.propose(self.config, "compile", "Python")
+
+    def test_why_is_kept_when_clean_and_dropped_when_it_is_a_path(self):
+        sentence = "Run the checks before a package."
+        clean = {"choices": [{"message": {"content": json.dumps({"steps": ["test"], "why": sentence})}}]}
+        dirty = {"choices": [{"message": {"content": json.dumps(
+            {"steps": ["test"], "why": "see /Users/ian/secret"}), "reasoning_content": "look in /tmp"}}]}
+        missing = {"choices": [{"message": {"content": json.dumps({"steps": ["review"]})}}]}
+        with patch.object(planning, "local_call", side_effect=[self.health, self.inventory, clean]):
+            steps, _model, thought = planning.propose(self.config, "compile", "Python")
+        self.assertEqual(steps, {"test"})
+        self.assertEqual(thought, sentence)
+        with patch.object(planning, "local_call", side_effect=[self.health, self.inventory, dirty]):
+            steps, _model, thought = planning.propose(self.config, "compile", "Python")
+        self.assertEqual(steps, {"test"})
+        self.assertEqual(thought, "")
+        with patch.object(planning, "local_call", side_effect=[self.health, self.inventory, missing]):
+            steps, _model, thought = planning.propose(self.config, "compile", "Python")
+        self.assertEqual(steps, {"review"})
+        self.assertEqual(thought, "")
 
     def test_package_requires_build_and_test(self):
         result = planning.plan({}, Path.cwd(), "package the app")

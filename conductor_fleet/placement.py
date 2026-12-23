@@ -1,4 +1,8 @@
-"""Placement policy. A forecast can rank eligible hosts, never add one."""
+"""Placement policy. A forecast can rank eligible hosts, never add one.
+
+When the model names a machine, that name replaces the rank. A blocked
+machine stays blocked.
+"""
 from dataclasses import dataclass, field
 from . import forecast as model
 import math
@@ -75,9 +79,22 @@ def blockers(host, spec, reserved, now):
         reasons.append("pinned elsewhere")
     if spec.get("os", "any") not in ("any", host.get("os")):
         reasons.append("requires " + spec["os"])
-    missing = set(spec.get("requires", ())) - set(host.get("tools", ()))
+    have = set(host.get("tools", ()))
+    missing = []
+    for tool in spec.get("requires", ()):
+        # Godot 4 installs the binary as godot4. Either name satisfies the project.
+        if tool in have or (tool == "godot" and "godot4" in have):
+            continue
+        missing.append(tool)
     if missing:
         reasons.append("missing " + ", ".join(sorted(missing)))
+    needed = sorted({item for item in spec.get("capabilities") or () if isinstance(item, str) and item})
+    if needed:
+        # A host that has not reported a card is treated as having none, so a
+        # special toolchain cannot land on an old or silent machine.
+        absent = [item for item in needed if item not in set(host.get("capabilities") or ())]
+        if absent:
+            reasons.append("missing capability " + ", ".join(absent))
     if host.get("syncBlock"):
         reasons.append(host["syncBlock"])
     if host.get("pressure"):
@@ -98,11 +115,13 @@ def blockers(host, spec, reserved, now):
     return list(dict.fromkeys(reasons))
 
 
-def decide(hosts, spec, history=(), leases=(), now=None, protect=None):
+def decide(hosts, spec, history=(), leases=(), now=None, protect=None, choice=None):
     """protect maps machine to seconds until a waiting reservation.
 
     A younger task can fill a gap if its conservative estimate fits. The worker
     enforces the wall budget, so unknown and uncapped work cannot displace it.
+    choice is one machine the model already named. It is used only when that
+    machine has no blocker. The time rank does not replace it.
     """
     now = time.time() if now is None else now
     guesses = Forecast(history)
@@ -135,6 +154,14 @@ def decide(hosts, spec, history=(), leases=(), now=None, protect=None):
                      "priority": round(priority, 3), "focus": focus, "adviser": hint.get("model"),
                      "samples": forecast["samples"], "scope": forecast["scope"]})
     possible = [r for r in rows if not r["blockers"]]
+    if choice is not None:
+        picked = next((r for r in possible if r["host"] == choice), None)
+        if picked is None:
+            return {"policy": POLICY, "selected": None, "prediction": {}, "alternatives": rows,
+                    "explanation": "The model named a machine that cannot take this job."}
+        return {"policy": POLICY, "selected": picked["host"], "prediction": picked["estimate"],
+                "alternatives": rows,
+                "explanation": f"{picked['host']} was chosen by the model and meets every requirement"}
     best = min(possible, key=lambda r: (r["priority"], not r["local"], r["host"]), default=None)
     if best is None:
         detail = " • ".join(f"{r['host']} — {', '.join(r['blockers'])}" for r in rows)

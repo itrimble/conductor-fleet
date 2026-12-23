@@ -79,3 +79,41 @@ class WindowChecks(unittest.TestCase):
             code,res = self.post(url,"apply-update",{"version":"1.2.3"})
             self.assertEqual((code,res),(200,{"restart":True,"version":"1.2.3"}))
             self.assertEqual(install.call_count,1)
+
+    def test_client_view_keeps_names_and_refuses_changes(self):
+        home = Path(os.environ["CONDUCTOR_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home/"settings.json").write_text(json.dumps({
+            "name":"mbp","client":True,"backend":"buildctl","roots":[],"peers":[]}))
+        app = desktop.Desktop(settings.load(), False)
+        self.assertTrue(app.client)
+        self.assertIsNone(app.lens)
+        self.assertTrue(app.space.read_only)
+        sample = {"hosts":[{"name":"aimacmini"}],"projects":[],"connected":False,
+                  "volumes":[],"tasks":[]}
+        with patch.object(app.monitor,"read",return_value=sample):
+            view = app.view()
+        self.assertTrue(view["client"])
+        self.assertFalse(view["privacy"])
+        self.assertEqual(view["hosts"][0]["name"],"aimacmini")
+        url = self.local(privacy=False)
+        with patch("conductor_fleet.registration.update") as change, \
+             patch("conductor_fleet.registration.listing",return_value=[]):
+            for route, payload in (
+                ("submit",{"project":"x"}),
+                ("storage-policy",{"automatic":False}),
+                ("accounts",{"enabled":False}),
+                ("apply-update",{"version":"1.0.0"}),
+                ("plan",{"project":"x","brief":"build"}),
+                ("editor-links",{"editor":"codex","remove":False}),
+            ):
+                self.assertEqual(self.post(url,route,payload)[0],403,route)
+            change.assert_not_called()
+            self.assertEqual(self.post(url,"editor-links",{}),(200,{"clients":[]}))
+
+    def test_client_setting_must_be_boolean(self):
+        home = Path(os.environ["CONDUCTOR_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home/"settings.json").write_text(json.dumps({"name":"mbp","client":"yes"}))
+        with self.assertRaises(ValueError):
+            settings.load()

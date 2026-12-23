@@ -10,14 +10,15 @@ mac = sys.platform == "darwin"
 win = sys.platform == "win32"
 from conductor_fleet import __version__ as version
 
-icons = root / "build/icons"
+build = Path(os.environ.get("CONDUCTOR_BUILD_DIR", root / "build")).expanduser().resolve()
+icons = build / "icons"
 name = "Conductor" if mac or win else "conductor"
 signer = os.environ.get("CONDUCTOR_CODESIGN_IDENTITY") if mac else None
 data = [(str(root / "conductor_fleet/migrations/001.sql"), "conductor_fleet/migrations"),
         (str(root / "LICENSE"), "conductor_fleet"),
-        (str(root / "build/THIRD-PARTY.txt"), "conductor_fleet"),
+        (str(build / "THIRD-PARTY.txt"), "conductor_fleet"),
         (str(icons / "Conductor.png"), "conductor_fleet")]
-for asset in ("index.html", "mark.svg", "app.js", "style.css", "views.js", "map.js", "tasks.js"):
+for asset in ("index.html", "mark.svg", "menubar.png", "app.js", "style.css", "views.js", "map.js", "tasks.js"):
     data.append((str(root / "conductor_fleet/web" / asset), "conductor_fleet/web"))
 a = Analysis([str(root / "tools/desktop.py")], pathex=[str(root)], datas=data, binaries=[],
              hiddenimports=["AppKit", "Foundation", "WebKit", "objc"] if mac else [],
@@ -32,9 +33,10 @@ exe = EXE(pyz, a.scripts, *payload, name=name, exclude_binaries=mac, debug=False
 if mac:
     dist = COLLECT(exe, a.binaries, a.datas, name=name, strip=False, upx=False)
     app = BUNDLE(dist, name="Conductor.app", icon=str(icons / "Conductor.icns"),
-                 bundle_identifier="com.iantrimble.buildfleet.mac", version=version, info_plist={
+                 bundle_identifier="com.iantrimble.buildfleet.mac", version=version,
+                 codesign_identity=signer, info_plist={
                      "CFBundleDisplayName":"Conductor", "CFBundleName":"Conductor",
-                     "CFBundleShortVersionString": version, "CFBundleVersion":"1004",
+                     "CFBundleShortVersionString": version, "CFBundleVersion":"1005",
                      "NSHighResolutionCapable":True, "LSMinimumSystemVersion":"13.0",
                      "NSAppTransportSecurity":{"NSAllowsLocalNetworking":True},
                      "NSHumanReadableCopyright":"Copyright © 2026 Ian Trimble",

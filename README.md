@@ -35,7 +35,7 @@ conductor setup --name laptop --root "$HOME/projects" --apply
 conductor open --project .
 ```
 
-Substitute the directory that holds your projects. The app looks one level down and notices new folders on the next inventory. Matching names across computers are a browsing aid. Each submitted job gets a fresh snapshot.
+Substitute the directory that holds your projects. The app looks one level down, including a folder that is a link to one project, and notices new folders on the next inventory. Matching names across computers are a browsing aid. Each submitted job gets a fresh snapshot.
 
 In another terminal, try these commands in the Conductor checkout.
 
@@ -113,7 +113,7 @@ In an existing Build Fleet installation on macOS or Linux, a busy SSH server can
 
 ## Local AI and optional cloud work
 
-The placement model learns from your receipts. An optional loopback lab router can propose a plan and supply a scheduling preference. It needs compatible health, model inventory and chat endpoints. The rules still decide eligibility. The planner receives the brief and project type only when you request advice. A plan can never submit an arbitrary command.
+The placement model learns from your receipts. It also reads the file names at the top of each project, so an assignment asks for the tools and machine type those names imply. An optional loopback planner can propose the steps and name one machine. It needs compatible health, model inventory and chat endpoints. Hard checks still decide which machines are eligible. The model chooses among those machines, and a failed check stays failed. For each machine, it sees spare memory and disk, processor load, running jobs and past run times. If the model cannot answer, `conductor run` waits up to 30 minutes, then stops without placing the job. The planner receives the brief, the project type, and those tools only when advice is on. A plan can never submit an arbitrary command.
 
 The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.
 

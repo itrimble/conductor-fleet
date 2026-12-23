@@ -7,11 +7,14 @@ import shutil
 import sys
 import time
 
-from . import connections, projects, storage
-from .settings import GIB, system
+from . import capabilities, connections, projects, runaway, storage
+from .settings import GIB, paths, system
 
 KNOWN_TOOLS = ("git", "python3", "python", "node", "npm", "cargo", "go", "cmake", "clang",
                "dotnet", "java", "xcodebuild", "swift", "make", "ffmpeg")
+# Extra binaries that prove a skill. They are not assumed to exist.
+CAPABILITY_TOOLS = ("godot", "godot4", "blender", "gcc", "ps3recomp", "docker", "podman",
+                    "distrobox", "msbuild", "unrealeditor")
 EDITORS = {"code": "VS Code", "code.exe": "VS Code", "visual studio code": "VS Code",
            "xcode": "Xcode", "zed": "Zed", "codex": "Codex", "claude": "Claude Code",
            "opencode": "OpenCode", "cursor": "Cursor", "cursor.exe": "Cursor",
@@ -139,26 +142,38 @@ def local(config, requires=(), drives=None):
     load = round(max(0, min(1, (cpu or 0) / 100)), 3)
     if load >= .86:
         pressure.append("CPU pressure")
+    hogs = runaway.watch(act=config.get("client") is not True)
+    if any(item["action"] == "stop" for item in hogs):
+        pressure.append("runaway process")
     errors = integrity()
     if errors:
         pressure.append("storage integrity review")
     if not working:
         pressure.append("working drive reserve")
     slots = max(0, min(8, int(config.get("slots", 1)), int(ready.get("buildSlots", 8))))
-    tools = sorted(t for t in set(KNOWN_TOOLS).union(requires)
+    tools = sorted(t for t in set(KNOWN_TOOLS).union(CAPABILITY_TOOLS).union(requires)
                    if re.fullmatch(r"[A-Za-z0-9][-A-Za-z0-9_.+]{0,62}", t) and shutil.which(t))
+    runtimes = capabilities.observe(paths(config))
+    skills = capabilities.card(system(), tools, environments=runtimes,
+                               hardware={"memoryBytes": total})["skills"]
     return {"name": config.get("name", "local"), "os": system(), "local": True, "online": True,
             "at": time.time(), "route": {"kind": "local"}, "pressure": pressure, "slots": slots,
             "memory": usable, "totalMemory": total, "disk": working["available"] if working else 0,
             "volume": working["name"] if working else None, "load": load, "tools": tools,
+            "capabilities": skills, "environments": runtimes,
             "statbar": bool(stats), "editors": editor_names(), "integrity": errors,
-            "paused": bool(config.get("paused")), "protected": bool(config.get("protectDesktop"))}
+            "runaways": hogs, "paused": bool(config.get("paused")),
+            "protected": bool(config.get("protectDesktop"))}
 
 
 def inventory(config):
     """Return only names, resource totals, and counts. Never return repository roots."""
     from .editor import editors
     items = projects.discover(config)
+    try:
+        projects.remember(items)
+    except (OSError, ValueError):
+        pass
     sync = connections.sessions()
     sessions = []
     for row in sync["items"]:
@@ -169,5 +184,5 @@ def inventory(config):
         sessions.append(item)
     return {"at": time.time(), "name": config.get("name", "local"), "editors": editor_names(),
             "connections": editors(), "sync": {"available": sync["available"], "items": sessions},
-            "projects": [{k: p[k] for k in ("id", "name", "kind")} for p in items],
+            "projects": [{k: p[k] for k in ("id", "name", "kind", "os", "tools", "capabilities")} for p in items],
             "volumes": storage.volumes(config), "integrity": integrity()}

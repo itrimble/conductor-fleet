@@ -1,5 +1,6 @@
-"""Native Mac window and standard menu for the packaged application."""
+"""Native Mac window, standard menu, and menu-bar icon for the packaged application."""
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -17,6 +18,12 @@ def present(url, owner):
         done = False
         loaded = False
         failed = False
+        window = None
+        statusItem = None
+
+        def showConductor_(self, _sender):
+            self.window.makeKeyAndOrderFront_(None)
+            A.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
 
         @objc.typedSelector(b"Q@:@")
         def applicationShouldTerminate_(self, sender):
@@ -77,7 +84,7 @@ def present(url, owner):
                A.NSWindowStyleMaskMiniaturizable | A.NSWindowStyleMaskResizable)
     window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(frame, options,
                                                                            A.NSBackingStoreBuffered, False)
-    window.setTitle_("Conductor")
+    window.setTitle_("Conductor Client" if getattr(owner, "client", False) else "Conductor")
     window.setReleasedWhenClosed_(False)
     window.setContentMinSize_(A.NSMakeSize(420, 480))
     window.setDelegate_(delegate)
@@ -93,6 +100,9 @@ def present(url, owner):
     if not smoke:
         window.makeKeyAndOrderFront_(None)
         app.activateIgnoringOtherApps_(True)
+        delegate.window = window
+        # The delegate keeps the item. Without that reference it can be collected.
+        delegate.statusItem = menu_status(A, delegate)
     web.loadRequest_(F.NSURLRequest.requestWithURL_(F.NSURL.URLWithString_(url)))
     start = time.monotonic()
     try:
@@ -113,6 +123,31 @@ def present(url, owner):
                         raise RuntimeError("The local window did not request a fleet reading")
     finally:
         web.stopLoading()
+        if delegate.statusItem is not None:
+            A.NSStatusBar.systemStatusBar().removeStatusItem_(delegate.statusItem)
+            delegate.statusItem = None
         window.orderOut_(None)
         window.setDelegate_(None)
         app.setDelegate_(None)
+
+
+def menu_status(appkit, delegate):
+    """Keep a template icon in the menu bar. A missing file leaves the Dock app unchanged."""
+    path = Path(__file__).resolve().parent / "web" / "menubar.png"
+    image = appkit.NSImage.alloc().initWithContentsOfFile_(str(path))
+    if image is None:
+        return None
+    image.setSize_(appkit.NSMakeSize(18, 18))
+    image.setTemplate_(True)
+    item = appkit.NSStatusBar.systemStatusBar().statusItemWithLength_(appkit.NSSquareStatusItemLength)
+    button = item.button()
+    button.setImage_(image)
+    button.setToolTip_("Conductor")
+    button.setAccessibilityLabel_("Conductor")
+    menu = appkit.NSMenu.alloc().init()
+    show = menu.addItemWithTitle_action_keyEquivalent_("Show Conductor", "showConductor:", "")
+    show.setTarget_(delegate)
+    menu.addItem_(appkit.NSMenuItem.separatorItem())
+    menu.addItemWithTitle_action_keyEquivalent_("Quit Conductor", "terminate:", "")
+    item.setMenu_(menu)
+    return item
