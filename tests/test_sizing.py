@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -69,6 +70,27 @@ class Sizing(unittest.TestCase):
                 args = cli.parser().parse_args(["run", "--project", str(project), *extra, "--", "npm", "test"])
                 cli.run(args, config)
             self.assertEqual(sent.call_args.args[2]["memory"], expected * GIB)
+
+
+    def test_minimum_macos_reaches_the_broker(self):
+        project = self.root / "code" / "app"
+        project.mkdir(parents=True)
+        config = {"backend": "buildctl", "projects": [str(self.root)], "name": "laptop"}
+        def send(*extra):
+            args = cli.parser().parse_args(["run", "--project", str(project), *extra, "--", "make"])
+            with patch("conductor_fleet.observation.guard_all", return_value=None), \
+                    patch("conductor_fleet.broker.binary", return_value="buildctl"), \
+                    patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as ran:
+                cli.run(args, config)
+            return ran.call_args.args[0]
+        sent = send("--min-macos", "26", "--output", "App.app")
+        self.assertEqual(sent[sent.index("--min-macos") + 1], "26")
+        self.assertEqual(sent[sent.index("--os") + 1], "macos")
+        self.assertNotIn("--min-macos", send())
+        for bad in (["--min-macos", "26"], ["--min-macos", "x", "--output", "a"],
+                    ["--min-macos", "26", "--os", "linux", "--output", "a"]):
+            with self.assertRaises(ValueError):
+                send(*bad)
 
 
 if __name__ == "__main__":

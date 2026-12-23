@@ -142,6 +142,8 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
             "--disk-gb", str(spec["disk"] / 1e9)]
     if spec["os"] != "any":
         args += ["--os", spec["os"]]
+    if spec.get("min_macos"):
+        args += ["--min-macos", spec["min_macos"]]
     if pin:
         args += ["--host", check_name(pin)]
     for field, flag in (("outputs", "--output"), ("requires", "--requires")):

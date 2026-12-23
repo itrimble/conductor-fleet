@@ -117,6 +117,8 @@ The placement model learns from your receipts. It also reads the file names at t
 
 With the existing broker, `conductor run` sets the memory request from past runs of the same command: twice the recent peak, and at least 2 GiB. A first run uses `--memory`, or 4 GiB, or 8 GiB for a large compile or a video render. Only a finished run whose compilers were measured can lower a request. `--memory-exact` keeps your number.
 
+`--min-macos 26` fails a Mac build whose outputs need a newer macOS than 26, before you package it. Name the app or a zip of it as an `--output`.
+
 The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.
 
 Coding account discovery and cloud dispatch both start off. Account discovery asks supported installed clients for status, plan and limits. It doesn't grant permission to spend anything. For cloud work you must also approve a provider, a clean public checkout, a commit, a task digest and a daily limit. A matching GitHub Actions workflow or Codex cloud environment can then be considered with `--overflow PROFILE`. Providers may charge you. Start with `--preview`.

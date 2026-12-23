@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import json
 import math
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -73,6 +74,7 @@ def parser():
     cmd.add_argument("--id")
     cmd.add_argument("--os", default="any", choices=["any", "linux", "macos", "windows"])
     cmd.add_argument("--requires", action="append", default=[])
+    cmd.add_argument("--min-macos", help="Oldest macOS the outputs must open on. The job fails if they need a newer one.")
     cmd.add_argument("--host")
     cmd.add_argument("--include", action="append", default=[])
     cmd.add_argument("--memory", type=float, default=None,
@@ -207,6 +209,12 @@ def run(args, config):
                 outputs=args.output, pin=args.host, after=args.after, writer=args.exclusive,
                 argv=args.argv[1:] if args.argv[:1] == ["--"] else args.argv)
     wire.validate_spec(spec)
+    if args.min_macos:
+        if (config.get("backend") != "buildctl" or args.save_as or args.overflow or args.preview
+                or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){0,2}", args.min_macos)
+                or args.os not in ("any", "macos") or not args.output):
+            raise ValueError("Use --min-macos 26 with the existing broker, a macOS build and at least one --output")
+        spec.update(os="macos", min_macos=args.min_macos)
     if sized:
         from . import sizing
         runs = sizing.past(config["results"], path, spec["argv"]) if config.get("results") else []
