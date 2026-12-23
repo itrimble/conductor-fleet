@@ -119,6 +119,8 @@ With the existing broker, `conductor run` sets the memory request from past runs
 
 `--min-macos 26` fails a Mac build whose outputs need a newer macOS than 26, before you package it. Name the app or a zip of it as an `--output`.
 
+`conductor check 19 --requires python3 -- python3 -B -m unittest discover -s tests` tests pull request 19 on one of your own computers. It downloads the exact commit into a new folder, so edits in your checkout are never tested. Only branches in your own repository are accepted. A fork is refused, because testing it would run someone else's code. Add `--report` to show the result on the pull request as `Mac test (own computer)`. Without it nothing is sent to GitHub. A job that is still going when `--wait` runs out stays pending, so run the check again. This result doesn't replace a check your repository requires.
+
 The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.
 
 Coding account discovery and cloud dispatch both start off. Account discovery asks supported installed clients for status, plan and limits. It doesn't grant permission to spend anything. For cloud work you must also approve a provider, a clean public checkout, a commit, a task digest and a daily limit. A matching GitHub Actions workflow or Codex cloud environment can then be considered with `--overflow PROFILE`. Providers may charge you. Start with `--preview`.

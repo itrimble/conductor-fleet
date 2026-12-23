@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, broker, connections, coordinator, editor, observation
+from . import __version__, broker, checks, connections, coordinator, editor, observation
 from . import planning, probes, projects, storage, store, wire, worker
 from .settings import GIB, home, load, paths, private, put_json, system
 
@@ -91,6 +91,7 @@ def parser():
     cloud.add_argument("--refresh", metavar="RECEIPT", help="Verify one GitHub Actions run")
     cmd.add_argument("--queue", action="store_true", help="Queue only. The app or drain will pick it up.")
     cmd.add_argument("argv", nargs=argparse.REMAINDER)
+    checks.add(commands)
     drain = commands.add_parser("drain", help="Work through the saved queue")
     drain.add_argument("--once", action="store_true")
     plan = commands.add_parser("plan", help="Preview a plan. Never starts a task.")
@@ -278,6 +279,10 @@ def manage(args, config):
 
 def process(args, config):
     action = args.action
+    if action == "check":
+        outcome = checks.command(args, config)
+        show(outcome)
+        return 0 if outcome["state"] == "success" else 1
     if action == "saved":
         from . import recipes
         show(recipes.listing(config))
