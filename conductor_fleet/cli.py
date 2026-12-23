@@ -425,9 +425,6 @@ def main(argv=None):
                 decisions.remember_choice(identity, picked)
             show(picked)
             return 0
-        if argv == ["_release"]:
-            show({"released": planning.release_model(load())})
-            return 0
         if argv == ["_preference"]:
             config = load()
             if not config.get("advise"):
