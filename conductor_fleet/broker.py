@@ -142,6 +142,8 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
             "--disk-gb", str(spec["disk"] / 1e9)]
     if spec["os"] != "any":
         args += ["--os", spec["os"]]
+    if spec.get("min_macos"):
+        args += ["--min-macos", spec["min_macos"]]
     if pin:
         args += ["--host", check_name(pin)]
     for field, flag in (("outputs", "--output"), ("requires", "--requires")):
@@ -221,6 +223,21 @@ def alternatives(items):
     return choices
 
 
+def explain_memory(task, hosts):
+    """Name what is using the memory on each machine that turned a waiting job away for memory."""
+    from .placement import memory_notes
+    if task["state"] != "queued":
+        return task
+    for choice in task["alternatives"]:
+        if any(b.startswith("RAM short by") or b == "Memory pressure" for b in choice["blockers"]):
+            notes = memory_notes(hosts.get(choice["host"]) or {})
+            if notes:
+                old = choice["host"] + " — " + ", ".join(choice["blockers"])
+                choice["blockers"] = choice["blockers"] + notes
+                task["reason"] = task["reason"].replace(old, old + ", " + ", ".join(notes), 1)
+    return task
+
+
 def task_summary(config, job):
     from .decisions import project_direction, remembered_choice
     spec = job.get("spec") or {}
@@ -256,6 +273,25 @@ def task_summary(config, job):
             "sourceBytes": spec.get("source_bytes", 0), "alternatives": choices,
             "direction": direction,
             "receipt": receipt_summary(config, job) if state in ("succeeded", "failed") else None}
+
+
+PROCESS_NAMES = {"com.apple.Virtualization.VirtualMachine": "a virtual machine", "omlx-server": "a local AI model",
+                 "ollama": "a local AI model"}
+
+
+def memory_holders(machine, floor=GIB):
+    """The largest processes on a machine, counting memory that was compressed or moved to disk."""
+    rows = (machine.get("memoryTelemetry") or {}).get("processes")
+    totals = {}
+    for row in rows if isinstance(rows, list) else ():
+        size, name = (row.get("footprintBytes"), row.get("name")) if isinstance(row, dict) else (None, None)
+        if isinstance(size, bool) or not isinstance(size, int) or not isinstance(name, str):
+            continue
+        if size < floor or len(name.split()) > 4 or not re.fullmatch(r"[\w .()+-]{1,40}", name):
+            continue
+        label = PROCESS_NAMES.get(name, name)
+        totals[label] = totals.get(label, 0) + size
+    return [{"name": name, "bytes": size} for name, size in sorted(totals.items(), key=lambda t: -t[1])[:3]]
 
 
 def host_summary(alias, machine, snapshot, config):
@@ -312,6 +348,7 @@ def host_summary(alias, machine, snapshot, config):
             "sessions": len(machine.get("agentSessions") or []), "totalMemory": total, "memory": available,
             "disk": budget, "freeDisk": disk, "totalDisk": machine.get("disk_total_bytes", 0),
             "slots": max(0, fleet.get("slots", 1) - len(reserved)), "usedSlots": len(reserved),
+            "holding": memory_holders(machine),
             "cores": machine.get("cpu_count"), "load": (stats.get("cpuPercent") or 0) / 100,
             "statbar": bool(stats.get("statBarVersion")), "pressure": pressure if not machine.get("offline") else [],
             "benchmark": bool(lab.get("benchmark")), "gpuLock": bool(lab.get("gpu_lock")),
@@ -321,7 +358,8 @@ def host_summary(alias, machine, snapshot, config):
 
 def project_status(config, snapshot):
     from .editor import observed
+    hosts = {a: host_summary(a, m, snapshot, config) for a, m in snapshot["machines"].items()}
     return {"pulses": observed(config, snapshot), "backend": "Build Fleet", "connected": not snapshot.get("degraded"),
-            "hosts": [host_summary(a, m, snapshot, config) for a, m in snapshot["machines"].items()],
-            "tasks": [task_summary(config, j) for j in snapshot["jobs"] if j.get("spec")],
+            "hosts": list(hosts.values()),
+            "tasks": [explain_memory(task_summary(config, j), hosts) for j in snapshot["jobs"] if j.get("spec")],
             "at": snapshot.get("at", time.time())}

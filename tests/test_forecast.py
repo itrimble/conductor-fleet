@@ -1,5 +1,6 @@
 from conductor_fleet import broker, decisions, forecast as model, offload
 from conductor_fleet import placement, planning, settings, spaceview
+from conductor_fleet.mask import Mask
 import os
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -345,6 +346,34 @@ class Advisor(unittest.TestCase):
                     config, {**base, "os": system}, "ab" * 8), ("macos", "linux")))
         self.assertEqual(picked, ["mac", "box1"])
         ask.assert_not_called()
+
+    def test_a_memory_wait_names_what_is_using_the_memory(self):
+        def proc(name, gib):
+            return {"pid": 1, "name": name, "residentBytes": 1, "footprintBytes": int(gib * settings.GIB)}
+        machine = {"memoryTelemetry": {"processes": [
+            proc("Notes", .3), proc("python", 1.5), proc("com.apple.Virtualization.VirtualMachine", 27),
+            proc("python", 2), proc("/Users/x/secret", 9), proc("please close every other app now", 9), {"name": "bad", "footprintBytes": True}, "junk"]}}
+        held = broker.memory_holders(machine)
+        self.assertEqual([row["name"] for row in held], ["a virtual machine", "python"])
+        self.assertEqual(broker.memory_holders({}), [])
+        spec = {"os": "any", "step": "build", "memory": 4 * settings.GIB, "disk": settings.GIB}
+        full = {**self.ready("a"), "memory": 0, "pressure": ["RAM reserve"], "holding": held}
+        why = placement.decide([full], spec)["alternatives"][0]["blockers"]
+        self.assertIn("RAM short by 4.0 GiB", why)
+        self.assertIn("no room for a job of any size", why)
+        self.assertIn("largest in memory: a virtual machine 27.0 GiB, python 3.5 GiB", why)
+        self.assertEqual(placement.decide([{**self.ready("a"), "holding": held}], spec)["selected"], "a")
+        shown = Mask({})._choices([{"host": "a", "blockers": why}])
+        self.assertNotIn("python", json.dumps(shown))
+        # The broker's own waiting jobs get the same note, in the list and in the one-line reason.
+        job = {"id": "j", "state": "queued", "spec": {"os": "any", "decisions": [
+            {"host": "a", "reason": "memory headroom", "memory": {"shortfallBytes": 2 * settings.GIB}},
+            {"host": "b", "reason": "needs macos"}]}}
+        rows = {"a": full, "b": {**self.ready("b"), "holding": held}}
+        task = broker.explain_memory(broker.task_summary({}, job), rows)
+        self.assertIn("a — RAM short by 2.0 GiB, no room for a job of any size, largest in memory: "
+                      "a virtual machine 27.0 GiB", task["reason"])
+        self.assertEqual(task["alternatives"][1]["blockers"], ["Requires macOS"])
 
     def test_standby_planners_are_checked_names(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CONDUCTOR_HOME": folder}):

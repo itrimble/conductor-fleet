@@ -112,7 +112,20 @@ def blockers(host, spec, reserved, now):
         need = spec[key]
         if free < need:
             reasons.append(f"{noun} short by {math.ceil((need-free)/GIB*10)/10:.1f} GiB")
+    if any(r.startswith("RAM ") or r in ("memory pressure", "active swapping") for r in reasons):
+        reasons += memory_notes(host)
     return list(dict.fromkeys(reasons))
+
+
+def memory_notes(host):
+    """Why memory is short. A smaller request does not help a machine that has no room at all."""
+    notes = []
+    if "RAM reserve" in (host.get("pressure") or ()):
+        notes.append("no room for a job of any size")
+    used = [f"{row['name']} {row['bytes'] / GIB:.1f} GiB" for row in host.get("holding") or ()]
+    if used:
+        notes.append("largest in memory: " + ", ".join(used))
+    return notes
 
 
 def decide(hosts, spec, history=(), leases=(), now=None, protect=None, choice=None):
