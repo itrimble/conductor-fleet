@@ -19,6 +19,10 @@ from .settings import GIB, home, private
 
 SYSTEMS = {"macos": "Mac", "linux": "Linux", "windows": "Windows"}
 ENDED = ("succeeded", "failed", "cancelled", "lost")
+# GitHub marks a job it never started the same way as one that failed. Only its message tells them apart.
+NEVER_RAN = (("refused", ("spending limit", "account payments have failed")),
+             ("no computer", ("not acquired by runner",)))
+RETRY = ("refused", "no computer", "waiting", "skipped")
 
 
 def label(target):
@@ -104,7 +108,7 @@ def execute(config, root, spec, wait, origin=None):
                         "exit": receipt.get("exit"), "elapsed": receipt.get("elapsed") or 0}
             unread += 1
         elif time.monotonic() > until:
-            return {"id": key, "state": "unfinished"}
+            return {"id": key, "state": "unfinished", "waiting": (job or {}).get("reason")}
         time.sleep(5)
 
 
@@ -158,11 +162,53 @@ def run(config, project, number, argv, report=False, target="macos", requires=()
         if finished:
             tell(state, text)
         return {"pull": number, "commit": sha, "state": state, "summary": text, "reported": report,
-                "job": done["id"]}
+                "job": done["id"], "waiting": done.get("waiting")}
     finally:
         # A job that is still going may not have copied its source yet.
         if finished:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def diagnose(name, sha):
+    """Why each GitHub check on this commit has the result it has."""
+    rows = []
+    for item in github(f"repos/{name}/commits/{sha}/check-runs?per_page=100")["check_runs"]:
+        ended, kind = item.get("conclusion"), "failed"
+        if item.get("status") != "completed":
+            kind = "waiting"
+        elif ended in ("success", "neutral"):
+            kind = "passed"
+        elif ended == "skipped":
+            kind = "skipped"
+        else:
+            notes = github(f"repos/{name}/check-runs/{int(item['id'])}/annotations")
+            text = " ".join(str(n.get("message") or "") for n in notes).casefold()
+            # An unknown reason stays a failure, so a new message can never hide one.
+            kind = next((k for k, marks in NEVER_RAN if any(m in text for m in marks)),
+                        "cancelled" if ended == "cancelled" else "failed")
+        rows.append({"check": item["name"], "kind": kind})
+    return rows
+
+
+def unblock(config, project, number, report=False, host=None, wait=3600, origin=None):
+    """Run the checks GitHub never ran, using commands the owner approved in Conductor's settings."""
+    name, _ = repository(project)
+    rows = diagnose(name, approved_commit(name, number))
+    recipes = (config.get("ownChecks") or {}).get(name) or {}
+    results = []
+    for row in rows:
+        recipe = recipes.get(row["check"])
+        if row["kind"] in RETRY and recipe:
+            done = run(config, project, number, recipe["argv"], report=report, target=recipe.get("os", "macos"),
+                       requires=recipe.get("requires", ()), host=host or recipe.get("host"),
+                       memory=recipe.get("memory", 4), disk=recipe.get("disk", 5), wait=wait, origin=origin)
+            results.append({"check": row["check"], **done})
+    failed = [r["check"] for r in rows if r["kind"] in ("failed", "cancelled")]
+    missing = [r["check"] for r in rows if r["kind"] in RETRY and r["check"] not in recipes]
+    states = {r["state"] for r in results}
+    state = ("failure" if failed or states & {"failure", "error"} else
+             "pending" if missing or "pending" in states or not rows else "success")
+    return {"pull": number, "state": state, "github": rows, "ran": results, "failed": failed, "noRecipe": missing}
 
 
 def add(commands):
@@ -178,10 +224,22 @@ def add(commands):
     cmd.add_argument("--agent")
     cmd.add_argument("--report", action="store_true",
                      help="Show the result on the pull request. Without it nothing is sent to GitHub.")
-    cmd.add_argument("argv", nargs="+", help="Test command, after --")
+    cmd.add_argument("--blocked", action="store_true",
+                     help="Run the approved commands for checks GitHub refused, skipped or never started")
+    cmd.add_argument("argv", nargs="*", help="Test command, after --. Without one, say why each check is red.")
 
 
 def command(args, config):
-    return run(config, args.project.resolve(strict=True), args.number, args.argv, report=args.report,
+    project = args.project.resolve(strict=True)
+    if args.blocked:
+        if args.argv:
+            raise ValueError("Use --blocked without a command. It runs the ones approved in the settings.")
+        return unblock(config, project, args.number, args.report, args.host, args.wait, args.agent)
+    if not args.argv:
+        name, _ = repository(project)
+        rows = diagnose(name, approved_commit(name, args.number))
+        good = rows and all(r["kind"] == "passed" for r in rows)
+        return {"pull": args.number, "state": "success" if good else "pending", "github": rows}
+    return run(config, project, args.number, args.argv, report=args.report,
                target=args.os, requires=args.requires, host=args.host, memory=args.memory, disk=args.disk,
                wait=args.wait, origin=args.agent)

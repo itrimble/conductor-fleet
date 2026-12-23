@@ -154,6 +154,70 @@ class OwnCheck(unittest.TestCase):
             self.assertEqual(cli.process(args, self.config), 1)
 
 
+BILLING = ("The job was not started because recent account payments have failed or your spending limit "
+           "needs to be increased. Please check the 'Billing & plans' section in your settings")
+NO_MAC = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+
+class Blocked(OwnCheck):
+    def setUp(self):
+        super().setUp()
+        self.found = [("Linux", "failure", BILLING), ("Mac", "cancelled", NO_MAC), ("Lint", "failure", "exit 1"),
+                      ("Docs", "success", ""), ("Later", "skipped", ""), ("Slow", None, "")]
+        self.config["ownChecks"] = {"example/tool": {
+            name: {"os": "linux", "memory": 2, "argv": ["test", name]} for name in ("Linux", "Lint", "Docs", "Later")}}
+
+    def github(self, resource, fields=None):
+        if fields is None and resource.endswith("/check-runs?per_page=100"):
+            self.assertIn(self.sha, resource)
+            return {"check_runs": [{"id": i, "name": n, "conclusion": c, "status": "completed" if c else "queued"}
+                                   for i, (n, c, _) in enumerate(self.found)]}
+        if fields is None and resource.endswith("/annotations"):
+            return [{"message": self.found[int(resource.split("/")[-2])][2]}]
+        return super().github(resource, fields)
+
+    def kinds(self):
+        return {row["check"]: row["kind"] for row in checks.diagnose("example/tool", self.sha)}
+
+    def test_tells_a_refusal_from_a_real_failure(self):
+        self.assertEqual(self.kinds(), {"Linux": "refused", "Mac": "no computer", "Lint": "failed",
+                                        "Docs": "passed", "Later": "skipped", "Slow": "waiting"})
+
+    def test_an_unknown_reason_counts_as_a_real_failure(self):
+        self.found = [("Linux", "failure", "something new"), ("Mac", "cancelled", "")]
+        self.assertEqual(set(self.kinds().values()), {"failed", "cancelled"})
+
+    def test_runs_only_what_github_never_ran_and_the_owner_approved(self):
+        result = checks.unblock(self.config, self.project, 19)
+        self.assertEqual([spec["argv"] for _, spec in self.ran], [["test", "Linux"], ["test", "Later"]])
+        self.assertEqual(result["failed"], ["Lint"])
+        self.assertEqual(result["noRecipe"], ["Mac", "Slow"])
+        self.assertEqual(self.posted, [])
+
+    def test_a_real_failure_is_never_a_success(self):
+        self.assertEqual(checks.unblock(self.config, self.project, 19)["state"], "failure")
+
+    def test_an_unapproved_check_leaves_the_answer_open(self):
+        self.found = [f for f in self.found if f[0] != "Lint"]
+        self.assertEqual(checks.unblock(self.config, self.project, 19)["state"], "pending")
+
+    def test_everything_covered_is_a_success(self):
+        self.found = [("Linux", "failure", BILLING), ("Docs", "success", "")]
+        self.assertEqual(checks.unblock(self.config, self.project, 19)["state"], "success")
+        self.outcome.update(state="failed", exit=1)
+        self.assertEqual(checks.unblock(self.config, self.project, 19)["state"], "failure")
+
+    def test_no_checks_at_all_is_not_a_success(self):
+        self.found = []
+        self.assertEqual(checks.unblock(self.config, self.project, 19)["state"], "pending")
+
+    def test_a_fork_is_refused_here_too(self):
+        self.pull["head"]["repo"] = None
+        with self.assertRaisesRegex(ValueError, "fork"):
+            checks.unblock(self.config, self.project, 19)
+        self.assertEqual(self.ran, [])
+
+
 class Following(unittest.TestCase):
     def job(self, state, result=None):
         return {"jobs": [{"id": "a" * 16, "state": state, "host": "box", "result": result, "spec": {}}]}
@@ -178,7 +242,10 @@ class Following(unittest.TestCase):
         self.assertFalse(self.follow([self.job("succeeded", 0)] * 9, None)["verified"])
 
     def test_gives_up_waiting_without_inventing_a_result(self):
-        self.assertEqual(self.follow([self.job("running")], wait=0), {"id": "a" * 16, "state": "unfinished"})
+        stuck = self.job("queued")
+        stuck["jobs"][0]["reason"] = "box: missing podman"
+        self.assertEqual(self.follow([stuck], wait=0),
+                         {"id": "a" * 16, "state": "unfinished", "waiting": "box: missing podman"})
 
 
 class Origin(unittest.TestCase):

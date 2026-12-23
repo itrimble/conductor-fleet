@@ -121,6 +121,14 @@ With the existing broker, `conductor run` sets the memory request from past runs
 
 `conductor check 19 --requires python3 -- python3 -B -m unittest discover -s tests` tests pull request 19 on one of your own computers. It downloads the exact commit into a new folder, so edits in your checkout are never tested. Only branches in your own repository are accepted. A fork is refused, because testing it would run someone else's code. Add `--report` to show the result on the pull request as `Mac test (own computer)`. Without it nothing is sent to GitHub. A job that is still going when `--wait` runs out stays pending, so run the check again. This result doesn't replace a check your repository requires.
 
+Without a command, `conductor check 19` says why each GitHub check has its result: passed, failed, skipped, waiting, refused over billing or a spending limit, or never given a computer. A reason it doesn't recognise counts as a failure. `conductor check 19 --blocked` then runs the checks GitHub never ran. It only uses commands you approved under `ownChecks` in Conductor's settings, listed by repository and check name, and never takes one from the pull request:
+
+```json
+"ownChecks": {"you/tool": {"Linux tests": {"os": "linux", "memory": 4, "disk": 5, "argv": ["make", "test"]}}}
+```
+
+A check that really failed stays failed, and one without an approved command is listed as still open.
+
 The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.
 
 Coding account discovery and cloud dispatch both start off. Account discovery asks supported installed clients for status, plan and limits. It doesn't grant permission to spend anything. For cloud work you must also approve a provider, a clean public checkout, a commit, a task digest and a daily limit. A matching GitHub Actions workflow or Codex cloud environment can then be considered with `--overflow PROFILE`. Providers may charge you. Start with `--preview`.
