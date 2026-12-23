@@ -363,6 +363,15 @@ class Advisor(unittest.TestCase):
         self.assertEqual(placement.decide([{**self.ready("a"), "holding": held}], spec)["selected"], "a")
         shown = Mask({})._choices([{"host": "a", "blockers": why}])
         self.assertNotIn("python", json.dumps(shown))
+        # The broker's own waiting jobs get the same note, in the list and in the one-line reason.
+        job = {"id": "j", "state": "queued", "spec": {"os": "any", "decisions": [
+            {"host": "a", "reason": "memory headroom", "memory": {"shortfallBytes": 2 * settings.GIB}},
+            {"host": "b", "reason": "needs macos"}]}}
+        rows = {"a": full, "b": {**self.ready("b"), "holding": held}}
+        task = broker.explain_memory(broker.task_summary({}, job), rows)
+        self.assertIn("a — RAM short by 2.0 GiB, no room for a job of any size, largest in memory: "
+                      "a virtual machine 27.0 GiB", task["reason"])
+        self.assertEqual(task["alternatives"][1]["blockers"], ["Requires macOS"])
 
     def test_standby_planners_are_checked_names(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CONDUCTOR_HOME": folder}):

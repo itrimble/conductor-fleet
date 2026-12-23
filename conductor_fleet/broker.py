@@ -221,6 +221,21 @@ def alternatives(items):
     return choices
 
 
+def explain_memory(task, hosts):
+    """Name what is using the memory on each machine that turned a waiting job away for memory."""
+    from .placement import memory_notes
+    if task["state"] != "queued":
+        return task
+    for choice in task["alternatives"]:
+        if any(b.startswith("RAM short by") or b == "Memory pressure" for b in choice["blockers"]):
+            notes = memory_notes(hosts.get(choice["host"]) or {})
+            if notes:
+                old = choice["host"] + " — " + ", ".join(choice["blockers"])
+                choice["blockers"] = choice["blockers"] + notes
+                task["reason"] = task["reason"].replace(old, old + ", " + ", ".join(notes), 1)
+    return task
+
+
 def task_summary(config, job):
     from .decisions import project_direction, remembered_choice
     spec = job.get("spec") or {}
@@ -341,7 +356,8 @@ def host_summary(alias, machine, snapshot, config):
 
 def project_status(config, snapshot):
     from .editor import observed
+    hosts = {a: host_summary(a, m, snapshot, config) for a, m in snapshot["machines"].items()}
     return {"pulses": observed(config, snapshot), "backend": "Build Fleet", "connected": not snapshot.get("degraded"),
-            "hosts": [host_summary(a, m, snapshot, config) for a, m in snapshot["machines"].items()],
-            "tasks": [task_summary(config, j) for j in snapshot["jobs"] if j.get("spec")],
+            "hosts": list(hosts.values()),
+            "tasks": [explain_memory(task_summary(config, j), hosts) for j in snapshot["jobs"] if j.get("spec")],
             "at": snapshot.get("at", time.time())}

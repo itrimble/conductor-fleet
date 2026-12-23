@@ -43,7 +43,8 @@ class Mask:
         masked = []
         for row in choices:
             blocked = [b if b in CAUSES or b.startswith(("RAM short by", "Disk short by"))
-                       else "Not available" for b in row.get("blockers", [])]
+                       else "Not available" for b in row.get("blockers", [])
+                       if not b.startswith(("largest in memory", "no room for a job"))]
             masked.append({"host": self._host(row["host"]), "blockers": blocked,
                            "finish": row.get("finish"), "selected": bool(row.get("selected")),
                            "external": row.get("external") is True,
