@@ -30,7 +30,7 @@ class Moves(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve() / "app"
         self.root.mkdir()
-        self.jobs, self.asked, self.support, self.answers = [], [], True, None
+        self.jobs, self.asked, self.support, self.ordered, self.answers = [], [], True, True, None
         self.config = {"advise": True, "name": "laptop", "plannerHost": "box"}
         self.spec = {"os": "macos", "step": "build", "memory": 2 * GIB, "disk": GIB, "requires": [],
                      "outputs": ["App.zip"], "argv": ["make", "app"], "pin": None, "min_macos": "26.0"}
@@ -38,7 +38,7 @@ class Moves(unittest.TestCase):
                        patch("conductor_fleet.observation.guard_all", return_value=None),
                        patch.object(broker, "binary", return_value="buildctl"),
                        patch.object(broker, "status", side_effect=lambda *_: {
-                           "machines": dict.fromkeys(self.hosts, {}), "jobs": self.jobs}),
+                           "machines": dict.fromkeys(self.hosts, {}), "jobs": self.jobs, "inOrder": self.ordered}),
                        patch.object(broker, "host_summary", side_effect=lambda name, *_: self.hosts[name]),
                        patch.object(planning, "ask_planner", side_effect=self.ask),
                        patch.object(broker.subprocess, "run", side_effect=self.run_broker)):
@@ -119,6 +119,26 @@ class Moves(unittest.TestCase):
         self.assertEqual(self.submit(min_macos=None), (["c"], False))
         self.assertEqual(len(self.asked), 1)
 
+    def test_the_running_broker_must_say_it_keeps_the_order(self):
+        # A new command can talk to a broker that has not been restarted.
+        self.ordered = False
+        self.fleet(machine("a"), machine("b"))
+        self.answers = ["b", "a"]
+        self.assertEqual(self.submit(min_macos=None), (["b"], False))
+        self.assertEqual(decisions.remembered_choice(ID)["others"], [])
+
+    def test_a_mac_that_cannot_do_the_job_does_not_rule_out_the_newer_one(self):
+        for change in ({"online": False}, {"paused": True}, {"tools": []}):
+            self.fleet(machine("new", version=27, tools=["xcodebuild"]),
+                       machine("old", version=26, **{"tools": ["xcodebuild"], **change}))
+            self.assertEqual(self.submit(requires=["xcodebuild"]), (["new"], False), change)
+
+    def test_a_busy_right_mac_is_still_named_when_the_model_is_off(self):
+        self.config["advise"] = False
+        for change in ({"memory": 0}, {"at": 0}):
+            self.fleet(machine("new", version=27), machine("old", version=26, **change), machine("linux", "linux"))
+            self.assertEqual(self.submit(), (["old"], False), change)
+
     def test_a_named_machine_is_never_changed(self):
         self.fleet(machine("new", version=27), machine("old", version=26))
         self.assertEqual(self.submit(pin="new"), (["new"], False))
@@ -127,11 +147,12 @@ class Moves(unittest.TestCase):
         self.fleet(machine("a"), machine("b"))
         self.answers = ["b", "a"]
         self.submit(min_macos=None)
-        def shown(host, state="running"):
+        def shown(host, state="running", reason="CPU busy"):
             return broker.task_summary(self.config, {"id": ID, "state": state, "host": host, "spec": {
-                "project": "app", "hosts": ["b", "a"], "decisions": []}})["direction"]
-        self.assertEqual([(row["host"], row["result"]) for row in shown("a")["considered"]],
-                         [("b", "refused"), ("a", "admitted")])
+                "project": "app", "hosts": ["b", "a"], "decisions": [{"host": "b", "reason": reason}] if reason else []}})["direction"]
+        self.assertEqual([(row["host"], row["result"], row["reason"]) for row in shown("a")["considered"]],
+                         [("b", "refused", "CPU busy"), ("a", "admitted", "next on the list")])
+        self.assertEqual(shown("a", reason=None)["considered"][0]["reason"], "no reason recorded")
         self.assertEqual((shown("b")["considered"], shown(None, "queued")["fallbacks"]), ([], ["a"]))
         self.assertIsNone(shown("stranger"))
         # A choice saved by an earlier version has no list.
@@ -151,6 +172,7 @@ class Moves(unittest.TestCase):
         self.jobs += [ran("b", 1, argv=["true"])]
         self.assertEqual(times(), {"a": None, "b": None})
         self.jobs += [ran("b", 50)]
+        self.hosts["off"] = machine("off", online=False)
         self.assertEqual(times(), {"a": 30, "b": 50})
 
     def test_only_conditions_that_pass_make_a_later_choice(self):

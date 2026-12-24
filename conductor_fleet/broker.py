@@ -80,22 +80,25 @@ def _survey(config, spec, project):
         major = int(target.split(".")[0])
         checked = [j for j in snapshot["jobs"] if (j.get("spec") or {}).get("min_macos")
                    and int(j["spec"]["min_macos"].split(".")[0]) <= major]
-        spec = {**spec, "tooNew": placement.too_new(hosts, target, past_runs(checked, project, spec.get("argv")))}
+        spec = {**spec, "tooNew": placement.too_new(hosts, spec, past_runs(checked, project, spec.get("argv")))}
     return snapshot, hosts, placement.decide(hosts, spec)
 
 
-def _suitable(survey):
-    from .placement import later
-    return [row["host"] for row in survey["alternatives"] if not row["blockers"]] + later(survey["alternatives"])
+def _allowed(survey):
+    """Every machine the broker may still pick from, when a newer macOS ruled some out. Otherwise nothing."""
+    never = ("its newer macOS ", "requires ", "missing ")
+    if not any(b.startswith(never[0]) for row in survey["alternatives"] for b in row["blockers"]):
+        return []
+    return [row["host"] for row in survey["alternatives"] if not any(b.startswith(never) for b in row["blockers"])]
 
 
 def _model_host(config, spec, identity, project=None, others=None):
     """The machine to use first, or None to leave the choice to the broker's fixed rules.
 
     others, when given, is filled with the machines the job may use instead: in the model's order after its first
-    choice, or every suitable machine when the model did not choose and some are ruled out.
+    choice if this broker can move a job, or all that are allowed when the model did not choose and some are not.
     """
-    from . import decisions, planning
+    from . import decisions, placement, planning
     others = [] if others is None else others
     others.clear()
     snapshot, hosts, survey = _survey(config, spec, project)
@@ -110,7 +113,8 @@ def _model_host(config, spec, identity, project=None, others=None):
         if lasting:
             raise ValueError(reason)
         raise Waiting(reason)
-    busy = [host for host in _suitable(survey) if host not in eligible]
+    can_move = moves(config, snapshot)
+    busy = placement.later(survey["alternatives"]) if can_move else []
     if len(eligible) == 1:
         # Nothing to choose, so no model is loaded or kept waiting.
         print(f"Only {eligible[0]} can take this job now", file=sys.stderr, flush=True)
@@ -122,7 +126,7 @@ def _model_host(config, spec, identity, project=None, others=None):
                "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)], "machines": facts}
     if not config.get("plannerHost"):
         raise ValueError("Choose the computer that runs the model in Conductor's settings")
-    ranked, picked, all_of_them = [], None, moves(config)
+    ranked, picked = [], None
     while len(ranked) < len(eligible):
         left = [host for host in eligible if host not in ranked]
         if len(left) == 1:
@@ -137,20 +141,22 @@ def _model_host(config, spec, identity, project=None, others=None):
             break
         ranked.append(answer["host"])
         picked = picked or answer
-        if not all_of_them:
+        if not can_move:
             break
     if not picked:
         print("The model did not choose. The fixed rules place this job", file=sys.stderr, flush=True)
-        if spec.get("min_macos"):
-            others.extend(eligible + busy)
+        others.extend(_allowed(survey))
         return None
-    others.extend(ranked[1:] + [h for h in eligible if h not in ranked] + busy)
+    if can_move:
+        others.extend(ranked[1:] + [h for h in eligible if h not in ranked] + busy)
     decisions.remember_choice(identity, {**picked, "others": others})
     return picked["host"]
 
 
-def moves(config):
-    """Whether this broker can hand a waiting job to the next machine on its list."""
+def moves(config, snapshot):
+    """Whether a waiting job can go to the next machine on its list. The running broker and the command must agree."""
+    if snapshot.get("inOrder") is not True:
+        return False
     try:
         told = subprocess.run([binary(config), "run", "--help"], capture_output=True, text=True, timeout=20,
                               stdin=subprocess.DEVNULL)
@@ -193,7 +199,7 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
     if config.get("advise") and not pin:
         pin = _await_model(config, spec, identity, root.name, wait, others)
     elif spec.get("min_macos") and not pin:
-        others = _suitable(_survey(config, spec, root.name)[2])
+        others = _allowed(_survey(config, spec, root.name)[2])
     args = [binary(config), "run", "--project", str(root), "--agent", agent,
             "--request-id", identity, "--memory-gb", str(spec["memory"] / 1e9),
             "--disk-gb", str(spec["disk"] / 1e9)]
@@ -203,10 +209,8 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
         args += ["--min-macos", spec["min_macos"]]
     if pin:
         args += ["--host", check_name(pin)]
-        if others and moves(config):
+        if others:
             args += ["--in-order"]
-        else:
-            others = []
     for name in others:
         args += ["--host", check_name(name)]
     for field, flag in (("outputs", "--output"), ("requires", "--requires")):
@@ -323,10 +327,11 @@ def task_summary(config, job):
         names = [saved["host"], *saved["others"]] if saved else []
         if saved and (admitted in names if admitted else pins and pins[0] == saved["host"]):
             moved = admitted and admitted != saved["host"]
+            refusal = next((d.get("reason") for d in spec.get("decisions") or [] if d.get("host") == saved["host"]), None)
             direction = {"attempted": True, "succeeded": True, "reason": None, "rulesOnly": False,
                          "source": "model", "preferredHost": saved["host"], "fallbacks": saved["others"],
                          "ifBlocked": "wait", "why": saved["why"], "considered": [
-                             {"host": saved["host"], "result": "refused", "reason": "busy when the job was ready"},
+                             {"host": saved["host"], "result": "refused", "reason": refusal or "no reason recorded"},
                              {"host": admitted, "result": "admitted", "reason": "next on the list"}] if moved else []}
     return {"id": job["id"], "project": Path(spec.get("project") or "Task").name,
             "step": (spec.get("os") or "Fleet").replace("macos", "macOS") + " build",

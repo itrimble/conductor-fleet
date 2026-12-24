@@ -141,15 +141,18 @@ def later(rows):
     return [row["host"] for row in rows if row["blockers"] and all(b.startswith(PASSING) for b in row["blockers"])]
 
 
-def too_new(hosts, target, proven=()):
+def too_new(hosts, spec, proven=()):
     """Macs whose macOS is newer than the oldest one an app must open on.
 
     Such a Mac can leave its own version in the app. One that already made this app correctly is fine. When no
-    Mac is old enough, none is ruled out, and the finished app is still checked.
+    Mac that is old enough can do the job, none is ruled out, and the finished app is still checked. A Mac that is
+    busy counts. One that is off, on hold or without a needed tool does not.
     """
-    wanted = int(target.split(".")[0])
+    wanted, now = int(spec["min_macos"].split(".")[0]), time.time()
     macs = {h["name"]: h["macos"] for h in hosts if h.get("os") == "macos" and h.get("macos")}
-    if not any(version <= wanted for version in macs.values()):
+    able = [h["name"] for h in hosts if h.get("online") and not h.get("paused")
+            and not any(reason.startswith(("requires ", "missing ")) for reason in blockers(h, spec, [], now))]
+    if not any(macs.get(name, wanted + 1) <= wanted for name in able):
         return []
     return sorted(name for name, version in macs.items() if version > wanted and name not in proven)
 
