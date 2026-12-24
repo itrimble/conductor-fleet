@@ -117,7 +117,7 @@ def execute(config, root, spec, wait, origin=None):
                         "verified": bool(receipt.get("verified")),
                         "exit": receipt.get("exit"), "elapsed": receipt.get("elapsed") or 0}
             unread += 1
-        elif time.monotonic() > until:
+        elif time.monotonic() >= until:
             return {"id": key, "state": "unfinished", "waiting": (job or {}).get("reason")}
         time.sleep(5)
 

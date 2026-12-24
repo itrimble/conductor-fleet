@@ -271,6 +271,10 @@ class Following(unittest.TestCase):
         self.assertEqual(self.follow([stuck], wait=0),
                          {"id": "a" * 16, "state": "unfinished", "waiting": "box: missing podman"})
 
+    def test_a_clock_that_has_not_ticked_still_ends_the_wait(self):
+        with patch.object(checks.time, "monotonic", return_value=7.0):
+            self.assertEqual(self.follow([self.job("running")], wait=0)["state"], "unfinished")
+
 
 class Origin(unittest.TestCase):
     def test_only_a_plain_github_address_is_accepted(self):
