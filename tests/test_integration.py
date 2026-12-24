@@ -226,6 +226,18 @@ class Intelligence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 planning.propose(self.config, "compile", "Python")
 
+    def test_a_benchmark_on_one_machine_leaves_the_model_on_the_other(self):
+        free = {"online": True, "mode": "regular", "bench": []}
+        health = {**self.health, "boxes": {"cpu": {**free, "exclusive": True}, "gpu": free},
+                  "busy": ["cpu"], "in_use": ["cpu", "gpu"], "excluded": ["cpu"],
+                  "models": [{"id": "first", "host": h, "busy": False} for h in ("cpu", "gpu")]}
+        catalog = {"data": [dict(status="running", id="first", hosts=["cpu", "gpu"])]}
+        for shared, change, expected in ((True, {}, True), (False, {}, False),
+                                         (True, {"excluded": ["cpu", "gpu"]}, False),
+                                         (True, {"busy": ["cpu", "gpu"]}, False)):
+            with patch.object(planning, "local_call", side_effect=[{**health, **change}, catalog]):
+                self.assertEqual(planning.models(self.config, shared=shared)[0]["available"], expected)
+
     def test_nonlocal_endpoint(self):
         for root in ("http://nonlocal.example", "https://localhost", "http://127.0.0.1:80@external.example/"):
             with self.assertRaises(ValueError):

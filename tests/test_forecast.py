@@ -308,8 +308,8 @@ class Advisor(unittest.TestCase):
             self.assertFalse(any(row["available"] for row in planning.models(config)))
         with patch.object(planning, "local_call", side_effect=[health, catalog, chat]):
             self.assertEqual(planning.choose_host(config, ["a", "b"], {"os": "any"})["host"], "b")
-        # A benchmark still owns its box.
-        for change in ({"in_use": ["box1", "box2"]}, {"loads": [{"model": "x"}]}):
+        # A benchmark still owns its box, and the router names that box in busy.
+        for change in ({"busy": ["box1", "box2"]}, {"excluded": ["box1", "box2"]}, {"loads": [{"model": "x"}]}):
             health, catalog = self.lab(**change)
             with patch.object(planning, "local_call", side_effect=[health, catalog]):
                 with self.assertRaises(ValueError):
