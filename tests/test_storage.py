@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from conductor_fleet import retention as space, settings, storage
 
@@ -90,6 +90,18 @@ class Result(unittest.TestCase):
         self.old.write_bytes(b"changed")
         with self.assertRaises(ValueError):
             space.inspect_package(blob, self.job, original=self.out)
+
+    def test_the_same_files_always_make_the_same_package(self):
+        *_, meta = space.eligible(self.c, self.job, self.cutoff, set())
+        made = []
+        for second in (0, 10):
+            clock = Mock(wraps=time)
+            clock.localtime = Mock(return_value=time.struct_time((2026, 1, 1, 0, 0, second, 3, 1, 0)))
+            blob = self.root / f"{second}.zip"
+            with patch.object(space.zipfile, "time", clock):
+                space.build_package(self.out, self.receipt, meta, blob)
+            made.append(blob.read_bytes())
+        self.assertEqual(*made)
 
     def test_complete_move_and_restore(self):
         volume = {"writable":True, "available": 10000000}

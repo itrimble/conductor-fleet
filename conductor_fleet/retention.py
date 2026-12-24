@@ -186,7 +186,10 @@ def build_package(root, receipt, meta, package):
                 raise ValueError("Artifact hash mismatch")
             inventory["files"][name] = {"size": info[1], "digest": digest, "blob": member,
                                         "mtime": info[2], "mode": info[4]}
-        archive.writestr("manifest.json", store.encode(inventory))
+        # A fixed date keeps the package identical on a retry, so the archive stores it once.
+        entry = zipfile.ZipInfo("manifest.json")
+        entry.external_attr = 0o600 << 16
+        archive.writestr(entry, store.encode(inventory))
     return inventory
 
 
