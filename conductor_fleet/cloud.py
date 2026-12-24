@@ -46,14 +46,15 @@ def validate(policy):
     return policy
 
 
-def git(root, *args):
+def git(root, *args, timeout=14):
     # Never run a project-defined status helper.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false",
                            "-c", "core.hooksPath=" + os.devnull, *args],
                           capture_output=True, check=True, env=env, stdin=subprocess.DEVNULL,
-                          timeout=14, text=True).stdout.strip()
+                          timeout=timeout, text=True).stdout.strip()
 
 
 def checkout(root, policy):
