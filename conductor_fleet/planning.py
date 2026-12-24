@@ -102,7 +102,12 @@ def resident_models(config, health, catalog):
 
 
 def models(config, shared=False):
-    """Models that can answer now. A shared request may join a model that is already serving others."""
+    """Models that can answer now. A shared request may join a model that is already serving others.
+
+    The router lists a machine as in use when a benchmark elsewhere might be calling it, but it only
+    refuses the ones in busy and excluded. A shared request follows the router, so one benchmark does not
+    take the model away from every machine.
+    """
     lab = planner_endpoint(config)
     if not lab:
         return []
@@ -117,7 +122,7 @@ def models(config, shared=False):
     if not all(k in health for k in ("busy", "in_use", "loads", "models", "in_flight")):
         return []
     catalog = local_call(lab, "/v1/models", token=token)
-    reserved = set(health["in_use"] + health["busy"] + health.get("excluded", []))
+    reserved = set(health["busy"] + health.get("excluded", []) + ([] if shared else health["in_use"]))
     support = {(m["id"], m["host"]): m for m in health["models"]}
     results = []
     for row in catalog.get("data", []):
@@ -136,7 +141,7 @@ def models(config, shared=False):
             else:
                 locked.append(host)
         daily = any((b.get("daily") or {}).get("model") == row["id"] for b in boxes.values())
-        results.append({"id": row["id"], "available": bool(approved) and not locked,
+        results.append({"id": row["id"], "available": bool(approved) and (shared or not locked),
                         "hosts": approved + locked, "daily": daily, "context": row.get("context_length")})
     return results
 
