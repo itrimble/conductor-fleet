@@ -117,7 +117,9 @@ The placement model learns from your receipts. It also reads the file names at t
 
 With the existing broker, `conductor run` sets the memory request from past runs of the same command: twice the recent peak, and at least 2 GiB. A first run uses `--memory`, or 4 GiB, or 8 GiB for a large compile or a video render. Only a finished run whose compilers were measured can lower a request. `--memory-exact` keeps your number.
 
-`--min-macos 26` fails a Mac build whose outputs need a newer macOS than 26, before you package it. Name the app or a zip of it as an `--output`.
+`--min-macos 26` fails a Mac build whose outputs need a newer macOS than 26, before you package it. Name the app or a zip of it as an `--output`. Conductor sends that build to a Mac whose macOS is old enough, and waits for one if it is busy. A Mac on a newer macOS is used only if one of the recent jobs shows it made the same app correctly, or if every Mac that is old enough is off, on hold or lacks a needed tool. The finished app is still checked.
+
+If the chosen machine gets busy before a waiting job starts, the job goes to the next suitable machine, in the order the model gave. This needs a broker with `run --in-order`, restarted after its update. With an older one, the job stays with the first choice.
 
 `conductor check 19 --requires python3 -- python3 -B -m unittest discover -s tests` tests pull request 19 on one of your own computers. It downloads the exact commit into a new folder, so edits in your checkout are never tested. Only branches in your own repository are accepted. A fork is refused, because testing it would run someone else's code. Add `--report` to show the result on the pull request as `Mac test (own computer)`. Without it nothing is sent to GitHub. A job that is still going when `--wait` runs out stays pending, so run the check again. This result doesn't replace a check your repository requires.
 
