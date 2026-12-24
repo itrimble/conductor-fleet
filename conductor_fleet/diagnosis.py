@@ -20,8 +20,11 @@ MAX_LINES = 160
 MAX_WIDTH = 240
 COLOR = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOTABLE = re.compile(r"error|fail|missing|not found|cannot|denied|unsupported|notsup|killed|no space", re.I)
-SECRET = re.compile(r"(?i)(gh[pousr]_\w+|github_pat_\w+|sk-[\w-]{12,}|AKIA\w{16}|bearer\s+\S+"
-                    r"|\b\w*(?:token|secret|password|passwd|api_?key)\w*\s*[=:]\s*\S+)")
+# After a name that suggests a secret, hide the rest of the line. Losing detail is better than showing a password.
+SECRET = re.compile(r"(?i)(gh[pousr]_\w+|github_pat_\w+|sk-[\w-]{12,}|AKIA\w{16}|(?<=://)[^/\s@]+@|bearer\s+\S+"
+                    r"|-----BEGIN .*|(?:authorization|cookie)[\"']?\s*[:=].*"
+                    r"|(?:--(?=[\w-]*NAME)[\w-]+\s|[\w-]*NAME[\w-]*[\"']?\s*(?:=>|[=:])).*)"
+                    .replace("NAME", "(?:token|secret|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key)"))
 
 
 def excerpt(text):

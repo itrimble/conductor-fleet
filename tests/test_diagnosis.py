@@ -44,6 +44,20 @@ class Diagnosis(unittest.TestCase):
         self.assertNotIn("ghp_", " ".join(lines))
         self.assertNotIn("\x1b", " ".join(lines))
 
+    def test_secrets_are_hidden_in_every_common_shape(self):
+        for line in ('"password": "hunter2 more"', "api-key: hunter2", "Authorization: Basic hunter2",
+                     "https://me:hunter2@example.com/x", "tool --password hunter2 --x", "tool --token=hunter2",
+                     "-----BEGIN PRIVATE KEY-----hunter2", "client_secret => hunter2", "Cookie: id=hunter2",
+                     "https://example.com/?sig=1&access_token=hunter2"):
+            self.assertNotIn("hunter2", " ".join(diagnosis.excerpt("error " + line)), line)
+
+    def test_ordinary_errors_stay_readable(self):
+        line = "SyntaxError: Unexpected token '<' in JSON"
+        self.assertEqual(diagnosis.excerpt(line), [line])
+
+    def test_a_long_line_cannot_cut_a_secret_out_of_the_mask(self):
+        self.assertNotIn("hunter2", " ".join(diagnosis.excerpt("x" * 225 + " password=hunter2")))
+
     def test_the_standby_answers_when_the_first_cannot(self):
         config = {**CONFIG, "plannerHost": "far", "plannerStandby": ["box"]}
         with patch.object(diagnosis.connections, "ssh", side_effect=ValueError), \
