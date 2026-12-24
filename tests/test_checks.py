@@ -276,6 +276,40 @@ class Following(unittest.TestCase):
             self.assertEqual(self.follow([self.job("running")], wait=0)["state"], "unfinished")
 
 
+class Network(unittest.TestCase):
+    def ask(self, *outcomes, call=None):
+        with patch.object(checks.accounts, "executable", return_value="gh"), patch.object(checks.time, "sleep"), \
+                patch.object(checks.subprocess, "run", side_effect=outcomes) as ran:
+            try:
+                return (call or (lambda: checks.github("repos/a/b")))(), ran.call_count
+            except (ValueError, RuntimeError) as error:
+                return str(error), ran.call_count
+
+    def bad(self, text, code=1):
+        return subprocess.CalledProcessError(code, ["gh"], stderr=text)
+
+    def test_a_dropped_connection_is_tried_again(self):
+        good = subprocess.CompletedProcess([], 0, stdout=b"{}")
+        for text in (b"net/http: TLS handshake timeout", b"unexpected EOF", b"HTTP 502"):
+            self.assertEqual(self.ask(self.bad(text), self.bad(text), good), ({}, 3))
+        self.assertEqual(self.ask(subprocess.TimeoutExpired("gh", 25), good), ({}, 2))
+
+    def test_gives_up_with_a_plain_reason(self):
+        self.assertEqual(self.ask(*[self.bad(b"unexpected EOF")] * 4), ("Could not reach GitHub. Try again.", 4))
+
+    def test_a_refusal_is_not_repeated(self):
+        for text in (b"gh: Not Found (HTTP 404)", b"gh: Bad credentials (HTTP 401)"):
+            message, calls = self.ask(self.bad(text))
+            self.assertEqual(calls, 1)
+            self.assertIn("HTTP 40", message)
+
+    def test_a_download_is_tried_again_too(self):
+        dropped = self.bad("fatal: unable to access: Failed to connect", 128)
+        with patch.object(checks.time, "sleep"), patch.object(cloud, "git", side_effect=[dropped, "done"]) as git:
+            checks.download(Path("."), "https://github.com/a/b", "a" * 40)
+        self.assertEqual(git.call_count, 2)
+
+
 class Origin(unittest.TestCase):
     def test_only_a_plain_github_address_is_accepted(self):
         for url in ("https://github.com/example/tool.git", "git@github.com:example/tool"):

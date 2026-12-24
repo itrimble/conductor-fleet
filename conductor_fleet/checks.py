@@ -38,6 +38,22 @@ def repository(root):
     return found[1], url
 
 
+def persist(call):
+    """Try again when the connection drops. An answer from GitHub, even a refusal, is final."""
+    for pause in (1, 3, 6, None):
+        try:
+            return call()
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            text = getattr(error, "stderr", None) or ""
+            text = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
+            status = re.search(r"HTTP 4\d\d", text)
+            if status:
+                raise ValueError(f"GitHub refused this request ({status[0]})") from error
+            if pause is None:
+                raise RuntimeError("Could not reach GitHub. Try again.") from error
+            time.sleep(pause)
+
+
 def github(resource, fields=None):
     exe = accounts.executable("gh")
     if not exe:
@@ -47,8 +63,9 @@ def github(resource, fields=None):
         cmd += ["--method", "POST"]
         for key, value in fields.items():
             cmd += ["-f", f"{key}={value}"]
-    raw = subprocess.run(cmd, env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
-                         stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=True)
+    raw = persist(lambda: subprocess.run(
+        cmd, env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=True))
     return json.loads(raw.stdout)
 
 
@@ -79,10 +96,14 @@ def source(project, url, sha):
     return str(project)
 
 
+def download(root, url, sha):
+    persist(lambda: cloud.git(root, "fetch", "-q", "--depth", "1", "--no-tags", url, sha, timeout=300))
+
+
 def fetch(root, url, sha):
     root.mkdir()
     cloud.git(root, "init", "-q")
-    cloud.git(root, "fetch", "-q", "--depth", "1", "--no-tags", url, sha, timeout=300)
+    download(root, url, sha)
     cloud.git(root, "checkout", "-q", "--detach", sha, timeout=120)
     if not intact(root, sha):
         raise ValueError("The downloaded source does not match the pull request")
