@@ -80,6 +80,7 @@ class Sizing(unittest.TestCase):
             args = cli.parser().parse_args(["run", "--project", str(project), *extra, "--", "make"])
             with patch("conductor_fleet.observation.guard_all", return_value=None), \
                     patch("conductor_fleet.broker.binary", return_value="buildctl"), \
+                    patch("conductor_fleet.broker.status", return_value={"machines": {}, "jobs": []}), \
                     patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as ran:
                 cli.run(args, config)
             return ran.call_args.args[0]

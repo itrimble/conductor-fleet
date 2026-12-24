@@ -95,6 +95,8 @@ def blockers(host, spec, reserved, now):
         absent = [item for item in needed if item not in set(host.get("capabilities") or ())]
         if absent:
             reasons.append("missing capability " + ", ".join(absent))
+    if host["name"] in spec.get("tooNew", ()):
+        reasons.append(f"its newer macOS can make an app that will not open on macOS {spec['min_macos']}")
     if host.get("syncBlock"):
         reasons.append(host["syncBlock"])
     if host.get("pressure"):
@@ -126,6 +128,30 @@ def memory_notes(host):
     if used:
         notes.append("largest in memory: " + ", ".join(used))
     return notes
+
+
+# Conditions that end by themselves. The broker checks them again before it starts a job.
+PASSING = ("RAM short by", "working space short by", "memory pressure", "RAM reserve", "disk reserve", "CPU busy",
+           "thermal pressure", "active swapping", "direct build", "reserved locally", "benchmark or GPU reservation",
+           "no execution slot", "no room for a job of any size", "largest in memory: ")
+
+
+def later(rows):
+    """Machines that suit the job but are busy right now."""
+    return [row["host"] for row in rows if row["blockers"] and all(b.startswith(PASSING) for b in row["blockers"])]
+
+
+def too_new(hosts, target, proven=()):
+    """Macs whose macOS is newer than the oldest one an app must open on.
+
+    Such a Mac can leave its own version in the app. One that already made this app correctly is fine. When no
+    Mac is old enough, none is ruled out, and the finished app is still checked.
+    """
+    wanted = int(target.split(".")[0])
+    macs = {h["name"]: h["macos"] for h in hosts if h.get("os") == "macos" and h.get("macos")}
+    if not any(version <= wanted for version in macs.values()):
+        return []
+    return sorted(name for name, version in macs.items() if version > wanted and name not in proven)
 
 
 def decide(hosts, spec, history=(), leases=(), now=None, protect=None, choice=None):

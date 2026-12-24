@@ -54,12 +54,15 @@ class Waiting(ValueError):
     """No machine is ready yet. Asking again later can succeed."""
 
 
-def past_runs(jobs, project):
-    """Seconds that finished runs of one project took, by machine."""
+def past_runs(jobs, project, argv=None):
+    """Seconds that finished runs of one project took, by machine. With argv, only runs of that command count."""
+    from .sizing import command
     runs = {}
     for job in jobs:
         spec = job.get("spec") or {}
         if job.get("state") != "succeeded" or not job.get("host") or spec.get("project") != project:
+            continue
+        if argv and (not spec.get("argv") or command(spec["argv"]) != command(argv)):
             continue
         start = next((p.get("at") for p in spec.get("phaseHistory") or [] if p.get("phase") == "executing"), None)
         if isinstance(start, (int, float)) and (job.get("updated") or 0) > start:
@@ -67,50 +70,101 @@ def past_runs(jobs, project):
     return runs
 
 
-def _model_host(config, spec, identity, project=None):
-    """The machine to pin, or None to leave the choice to the broker's fixed rules."""
-    from . import decisions, placement, planning
+def _survey(config, spec, project):
+    """Every machine's fitness for the job, with Macs that are too new for the finished app ruled out."""
+    from . import placement
     snapshot = status(config)
     hosts = [host_summary(alias, machine, snapshot, config) for alias, machine in snapshot["machines"].items()]
-    survey = placement.decide(hosts, spec)
+    target = spec.get("min_macos")
+    if target:
+        major = int(target.split(".")[0])
+        checked = [j for j in snapshot["jobs"] if (j.get("spec") or {}).get("min_macos")
+                   and int(j["spec"]["min_macos"].split(".")[0]) <= major]
+        spec = {**spec, "tooNew": placement.too_new(hosts, target, past_runs(checked, project, spec.get("argv")))}
+    return snapshot, hosts, placement.decide(hosts, spec)
+
+
+def _suitable(survey):
+    from .placement import later
+    return [row["host"] for row in survey["alternatives"] if not row["blockers"]] + later(survey["alternatives"])
+
+
+def _model_host(config, spec, identity, project=None, others=None):
+    """The machine to use first, or None to leave the choice to the broker's fixed rules.
+
+    others, when given, is filled with the machines the job may use instead: in the model's order after its first
+    choice, or every suitable machine when the model did not choose and some are ruled out.
+    """
+    from . import decisions, planning
+    others = [] if others is None else others
+    others.clear()
+    snapshot, hosts, survey = _survey(config, spec, project)
     eligible = []
     for row in survey["alternatives"]:
         if not row["blockers"] and row["host"] not in eligible:
             eligible.append(row["host"])
     if not eligible:
         reason = survey.get("explanation") or "No machine can take this job"
-        never = ("requires ", "missing ", "pinned elsewhere")
+        never = ("requires ", "missing ", "pinned elsewhere", "its newer macOS ")
         lasting = all(any(b.startswith(never) for b in row["blockers"]) for row in survey["alternatives"])
         if lasting:
             raise ValueError(reason)
         raise Waiting(reason)
+    busy = [host for host in _suitable(survey) if host not in eligible]
     if len(eligible) == 1:
         # Nothing to choose, so no model is loaded or kept waiting.
         print(f"Only {eligible[0]} can take this job now", file=sys.stderr, flush=True)
+        others.extend(busy)
         return eligible[0]
+    facts = planning.machine_facts(hosts, survey, past_runs(snapshot["jobs"], project, spec.get("argv")))
     summary = {"os": spec.get("os") or "any", "step": str(spec.get("step") or "build"),
                "memoryGiB": round(spec["memory"] / GIB, 1), "diskGiB": round(spec["disk"] / GIB, 1),
-               "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)],
-               "machines": planning.machine_facts(hosts, survey, past_runs(snapshot["jobs"], project))}
+               "tools": [item for item in spec.get("requires") or [] if isinstance(item, str)], "machines": facts}
     if not config.get("plannerHost"):
         raise ValueError("Choose the computer that runs the model in Conductor's settings")
-    try:
-        picked = planning.ask_planner(config, eligible, summary, identity)
-        if picked.get("host") not in eligible:
-            raise ValueError("The model named a machine that cannot take this job.")
-    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+    ranked, picked, all_of_them = [], None, moves(config)
+    while len(ranked) < len(eligible):
+        left = [host for host in eligible if host not in ranked]
+        if len(left) == 1:
+            ranked += left
+            break
+        try:
+            answer = planning.ask_planner(config, left, {**summary, "machines": {h: facts[h] for h in left}},
+                                          None if ranked else identity)
+            if answer.get("host") not in left:
+                raise ValueError("The model named a machine that cannot take this job.")
+        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+            break
+        ranked.append(answer["host"])
+        picked = picked or answer
+        if not all_of_them:
+            break
+    if not picked:
         print("The model did not choose. The fixed rules place this job", file=sys.stderr, flush=True)
+        if spec.get("min_macos"):
+            others.extend(eligible + busy)
         return None
-    decisions.remember_choice(identity, picked)
+    others.extend(ranked[1:] + [h for h in eligible if h not in ranked] + busy)
+    decisions.remember_choice(identity, {**picked, "others": others})
     return picked["host"]
 
 
-def _await_model(config, spec, identity, project, wait):
+def moves(config):
+    """Whether this broker can hand a waiting job to the next machine on its list."""
+    try:
+        told = subprocess.run([binary(config), "run", "--help"], capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return False
+    return "--in-order" in (told.stdout or "")
+
+
+def _await_model(config, spec, identity, project, wait, others=None):
     """Ask until a machine can take the job or the wait runs out."""
     until, pause, told = time.monotonic() + wait, 5, None
     while True:
         try:
-            return _model_host(config, spec, identity, project)
+            return _model_host(config, spec, identity, project, others)
         except Waiting as exc:
             if time.monotonic() + pause > until:
                 raise
@@ -135,8 +189,11 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
     if not re.fullmatch("[0-9a-f]{16}", identity):
         raise ValueError("Use a sixteen-character lowercase hexadecimal request ID")
     pin = spec.get("pin")
+    others = []
     if config.get("advise") and not pin:
-        pin = _await_model(config, spec, identity, root.name, wait)
+        pin = _await_model(config, spec, identity, root.name, wait, others)
+    elif spec.get("min_macos") and not pin:
+        others = _suitable(_survey(config, spec, root.name)[2])
     args = [binary(config), "run", "--project", str(root), "--agent", agent,
             "--request-id", identity, "--memory-gb", str(spec["memory"] / 1e9),
             "--disk-gb", str(spec["disk"] / 1e9)]
@@ -146,6 +203,12 @@ def invoke(config, root, spec, origin=None, key=None, wait=0):
         args += ["--min-macos", spec["min_macos"]]
     if pin:
         args += ["--host", check_name(pin)]
+        if others and moves(config):
+            args += ["--in-order"]
+        else:
+            others = []
+    for name in others:
+        args += ["--host", check_name(name)]
     for field, flag in (("outputs", "--output"), ("requires", "--requires")):
         for value in spec[field]:
             args += [flag, value]
@@ -257,11 +320,14 @@ def task_summary(config, job):
     if direction is None:
         saved = remembered_choice(job.get("id"))
         admitted = job.get("host")
-        same = saved and ((admitted and admitted == saved["host"]) or (not admitted and pin == saved["host"]))
-        if same:
+        names = [saved["host"], *saved["others"]] if saved else []
+        if saved and (admitted in names if admitted else pins and pins[0] == saved["host"]):
+            moved = admitted and admitted != saved["host"]
             direction = {"attempted": True, "succeeded": True, "reason": None, "rulesOnly": False,
-                         "source": "model", "preferredHost": saved["host"], "fallbacks": [],
-                         "ifBlocked": "wait", "why": saved["why"], "considered": []}
+                         "source": "model", "preferredHost": saved["host"], "fallbacks": saved["others"],
+                         "ifBlocked": "wait", "why": saved["why"], "considered": [
+                             {"host": saved["host"], "result": "refused", "reason": "busy when the job was ready"},
+                             {"host": admitted, "result": "admitted", "reason": "next on the list"}] if moved else []}
     return {"id": job["id"], "project": Path(spec.get("project") or "Task").name,
             "step": (spec.get("os") or "Fleet").replace("macos", "macOS") + " build",
             "editor": editor_name(spec.get("agent")), "host": job.get("host"),
@@ -292,6 +358,12 @@ def memory_holders(machine, floor=GIB):
         label = PROCESS_NAMES.get(name, name)
         totals[label] = totals.get(label, 0) + size
     return [{"name": name, "bytes": size} for name, size in sorted(totals.items(), key=lambda t: -t[1])[:3]]
+
+
+def macos_major(machine):
+    """26 from a reading such as "Tahoe 26.6.2"."""
+    found = re.search(r"\b(\d{1,3})(\.\d+)*$", str(machine.get("os") or ""))
+    return int(found[1]) if found and machine.get("os_family") == "macos" else None
 
 
 def host_summary(alias, machine, snapshot, config):
@@ -341,7 +413,7 @@ def host_summary(alias, machine, snapshot, config):
     detail = fleet.get("detail")
     return {"name": alias, "label": fleet.get("label", alias),
             "detail": detail.strip() if isinstance(detail, str) and detail.strip() and len(detail) <= 80 else "",
-            "os": machine.get("os_family", fleet.get("os")),
+            "os": machine.get("os_family", fleet.get("os")), "macos": macos_major(machine),
             "tools": present, "capabilities": skills,
             "online": not machine.get("offline") and bool(readings), "at": readings,
             "local": alias == config["name"], "paused": held, "editors": editors,

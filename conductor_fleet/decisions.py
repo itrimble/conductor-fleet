@@ -160,6 +160,9 @@ def remember_choice(identity, picked):
     path = folder / f"{identity}.json"
     body = {"model": str(picked.get("model") or "")[:80], "host": host,
             "why": clean_thought(picked.get("why") if isinstance(picked.get("why"), str) else "")}
+    others = [name for name in picked.get("others") or [] if _host(name) and name != host]
+    if others:
+        body["others"] = others[:6]
     raw = json.dumps(body, ensure_ascii=True, allow_nan=False).encode("ascii")
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -185,7 +188,8 @@ def remembered_choice(identity):
         return None
     model_name = data.get("model") if isinstance(data.get("model"), str) else ""
     why = clean_thought(data.get("why") if isinstance(data.get("why"), str) else "")
-    return {"model": model_name[:80], "host": host, "why": why}
+    others = data.get("others") if isinstance(data.get("others"), list) else []
+    return {"model": model_name[:80], "host": host, "why": why, "others": [h for h in others if _host(h)][:6]}
 
 
 def remember(db, record):

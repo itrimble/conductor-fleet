@@ -301,6 +301,11 @@ def machine_facts(hosts, survey, past=None):
         elif row.get("samples"):
             fact.update(pastRuns=row["samples"], typicalSeconds=row["finish"])
         facts[row["host"]] = fact
+    if not all("typicalSeconds" in fact for fact in facts.values()):
+        # The model takes a missing time for a slow machine, so times count only when every machine has one.
+        for fact in facts.values():
+            fact.pop("pastRuns", None)
+            fact.pop("typicalSeconds", None)
     return facts
 
 
