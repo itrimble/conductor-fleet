@@ -2,10 +2,18 @@ from pathlib import Path
 import os
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from conductor_fleet import checks, cli, cloud, settings
+
+
+def clock():
+    """Conductor's own clock without the pauses. Python's shared one stays real, because other code uses it."""
+    fake = Mock(wraps=time)
+    fake.sleep = Mock()
+    return fake
 
 
 def commit(root, text):
@@ -35,8 +43,8 @@ class OwnCheck(unittest.TestCase):
                        patch.object(checks, "execute", side_effect=self.execute)):
             target.start()
             self.addCleanup(target.stop)
-        for target in [patch.object(checks.time, "sleep")]:
-            self.pause = target.start()
+        for target in [patch.object(checks, "time", clock())]:
+            self.pause = target.start().sleep
             self.addCleanup(target.stop)
 
     def github(self, resource, fields=None):
@@ -262,7 +270,7 @@ class Following(unittest.TestCase):
         with patch.object(checks.broker, "invoke", return_value={"id": "a" * 16}), \
                 patch.object(checks.broker, "status", side_effect=views), \
                 patch.object(checks.broker, "receipt_summary", return_value=receipt), \
-                patch.object(checks.time, "sleep"):
+                patch.object(checks, "time", clock()):
             return checks.execute({"backend": "buildctl"}, Path("."), {}, wait)
 
     def test_waits_for_the_job_and_reads_its_receipt(self):
@@ -290,7 +298,7 @@ class Following(unittest.TestCase):
 
 class Network(unittest.TestCase):
     def ask(self, *outcomes, call=None):
-        with patch.object(checks.accounts, "executable", return_value="gh"), patch.object(checks.time, "sleep"), \
+        with patch.object(checks.accounts, "executable", return_value="gh"), patch.object(checks, "time", clock()), \
                 patch.object(checks.subprocess, "run", side_effect=outcomes) as ran:
             try:
                 return (call or (lambda: checks.github("repos/a/b")))(), ran.call_count
@@ -317,7 +325,7 @@ class Network(unittest.TestCase):
 
     def test_a_download_is_tried_again_too(self):
         dropped = self.bad("fatal: unable to access: Failed to connect", 128)
-        with patch.object(checks.time, "sleep"), patch.object(cloud, "git", side_effect=[dropped, "done"]) as git:
+        with patch.object(checks, "time", clock()), patch.object(cloud, "git", side_effect=[dropped, "done"]) as git:
             checks.download(Path("."), "https://github.com/a/b", "a" * 40)
         self.assertEqual(git.call_count, 2)
 
