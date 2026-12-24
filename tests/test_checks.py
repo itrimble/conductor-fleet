@@ -2,10 +2,18 @@ from pathlib import Path
 import os
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from conductor_fleet import checks, cli, cloud, settings
+
+
+def clock():
+    """Conductor's own clock without the pauses. Python's shared one stays real, because other code uses it."""
+    fake = Mock(wraps=time)
+    fake.sleep = Mock()
+    return fake
 
 
 def commit(root, text):
@@ -34,6 +42,9 @@ class OwnCheck(unittest.TestCase):
                        patch.object(checks, "github", side_effect=self.github),
                        patch.object(checks, "execute", side_effect=self.execute)):
             target.start()
+            self.addCleanup(target.stop)
+        for target in [patch.object(checks, "time", clock())]:
+            self.pause = target.start().sleep
             self.addCleanup(target.stop)
 
     def github(self, resource, fields=None):
@@ -115,9 +126,18 @@ class OwnCheck(unittest.TestCase):
     def test_a_bad_download_is_tried_once_more(self):
         failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
         result, runs = self.explained("download", failed, self.outcome)
-        self.assertEqual((result["state"], result["attempts"], runs), ("success", 2, 2))
+        self.assertEqual((result["state"], result["attempts"], result["why"], runs), ("success", 2, None, 2))
+        self.pause.assert_called_with(checks.RETRY_PAUSE)
         result, runs = self.explained("download", failed, failed)
         self.assertEqual((result["state"], runs), ("failure", 2))
+
+    def test_the_explanation_is_about_the_last_attempt(self):
+        failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
+        found = [{"by": "model", "cause": cause, "evidence": "", "next": ""} for cause in ("download", "test")]
+        with patch.object(checks, "execute", side_effect=[dict(failed), dict(failed)]), \
+                patch.object(checks.diagnosis, "explain", side_effect=found):
+            result = self.check()
+        self.assertEqual((result["state"], result["why"]["cause"], result["attempts"]), ("failure", "test", 2))
 
     def test_an_unverified_receipt_is_never_a_pass(self):
         self.outcome["verified"] = False
@@ -250,7 +270,7 @@ class Following(unittest.TestCase):
         with patch.object(checks.broker, "invoke", return_value={"id": "a" * 16}), \
                 patch.object(checks.broker, "status", side_effect=views), \
                 patch.object(checks.broker, "receipt_summary", return_value=receipt), \
-                patch.object(checks.time, "sleep"):
+                patch.object(checks, "time", clock()):
             return checks.execute({"backend": "buildctl"}, Path("."), {}, wait)
 
     def test_waits_for_the_job_and_reads_its_receipt(self):
@@ -274,6 +294,40 @@ class Following(unittest.TestCase):
     def test_a_clock_that_has_not_ticked_still_ends_the_wait(self):
         with patch.object(checks.time, "monotonic", return_value=7.0):
             self.assertEqual(self.follow([self.job("running")], wait=0)["state"], "unfinished")
+
+
+class Network(unittest.TestCase):
+    def ask(self, *outcomes, call=None):
+        with patch.object(checks.accounts, "executable", return_value="gh"), patch.object(checks, "time", clock()), \
+                patch.object(checks.subprocess, "run", side_effect=outcomes) as ran:
+            try:
+                return (call or (lambda: checks.github("repos/a/b")))(), ran.call_count
+            except (ValueError, RuntimeError) as error:
+                return str(error), ran.call_count
+
+    def bad(self, text, code=1):
+        return subprocess.CalledProcessError(code, ["gh"], stderr=text)
+
+    def test_a_dropped_connection_is_tried_again(self):
+        good = subprocess.CompletedProcess([], 0, stdout=b"{}")
+        for text in (b"net/http: TLS handshake timeout", b"unexpected EOF", b"HTTP 502"):
+            self.assertEqual(self.ask(self.bad(text), self.bad(text), good), ({}, 3))
+        self.assertEqual(self.ask(subprocess.TimeoutExpired("gh", 25), good), ({}, 2))
+
+    def test_gives_up_with_a_plain_reason(self):
+        self.assertEqual(self.ask(*[self.bad(b"unexpected EOF")] * 4), ("Could not reach GitHub. Try again.", 4))
+
+    def test_a_refusal_is_not_repeated(self):
+        for text in (b"gh: Not Found (HTTP 404)", b"gh: Bad credentials (HTTP 401)"):
+            message, calls = self.ask(self.bad(text))
+            self.assertEqual(calls, 1)
+            self.assertIn("HTTP 40", message)
+
+    def test_a_download_is_tried_again_too(self):
+        dropped = self.bad("fatal: unable to access: Failed to connect", 128)
+        with patch.object(checks, "time", clock()), patch.object(cloud, "git", side_effect=[dropped, "done"]) as git:
+            checks.download(Path("."), "https://github.com/a/b", "a" * 40)
+        self.assertEqual(git.call_count, 2)
 
 
 class Origin(unittest.TestCase):
