@@ -449,6 +449,10 @@ def main(argv=None):
                 decisions.remember_choice(identity, picked)
             show(picked)
             return 0
+        if argv == ["_diagnose"]:
+            from . import diagnosis
+            show(diagnosis.judge(load(), json.loads(sys.stdin.buffer.read(262144))))
+            return 0
         if argv == ["_preference"]:
             config = load()
             if not config.get("advise"):

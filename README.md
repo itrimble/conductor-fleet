@@ -127,6 +127,8 @@ Without a command, `conductor check 19` says why each GitHub check has its resul
 "ownChecks": {"you/tool": {"Linux tests": {"os": "linux", "memory": 4, "disk": 5, "argv": ["make", "test"]}}}
 ```
 
+Leave out `host` so the model picks the machine. When a check fails on your computer, the model also reads the end of the log, points to the line that explains it and names the kind of problem. If that is a bad download, Conductor runs the check once more and reports two attempts. The model can't change a result: only a job's own receipt can pass. If the model is busy, you get the result without an explanation.
+
 A check that really failed stays failed, and one without an approved command is listed as still open.
 
 The optional Python `decisions` extra supports a separate CPU experiment with [Vela 3.1 Pico](https://huggingface.co/vllm-sr/vela3.1-pico-150m). Run `conductor install-model` from a source installation with that extra, then use `plan --score`. Weights are downloaded separately and checked against the pinned revision. They aren't distributed in the app.

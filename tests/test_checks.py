@@ -100,6 +100,25 @@ class OwnCheck(unittest.TestCase):
         self.assertEqual(self.check()["state"], "failure")
         self.assertEqual(self.states(), ["pending", "failure"])
 
+    def explained(self, cause, *outcomes):
+        found = {"by": "model", "cause": cause, "evidence": "private line", "next": "do it"}
+        with patch.object(checks, "execute", side_effect=[dict(o) for o in outcomes]) as ran, \
+                patch.object(checks.diagnosis, "explain", return_value=found):
+            return self.check(), ran.call_count
+
+    def test_the_model_explains_a_failure_but_cannot_excuse_it(self):
+        failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
+        result, runs = self.explained("test", failed)
+        self.assertEqual((result["state"], result["why"]["cause"], runs), ("failure", "test", 1))
+        self.assertNotIn("private line", str(self.posted))
+
+    def test_a_bad_download_is_tried_once_more(self):
+        failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
+        result, runs = self.explained("download", failed, self.outcome)
+        self.assertEqual((result["state"], result["attempts"], runs), ("success", 2, 2))
+        result, runs = self.explained("download", failed, failed)
+        self.assertEqual((result["state"], runs), ("failure", 2))
+
     def test_an_unverified_receipt_is_never_a_pass(self):
         self.outcome["verified"] = False
         self.assertEqual(self.check()["state"], "error")

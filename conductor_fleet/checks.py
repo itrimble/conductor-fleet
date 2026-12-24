@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import accounts, broker, cloud, coordinator, store, wire
+from . import accounts, broker, cloud, coordinator, diagnosis, store, wire
 from .settings import GIB, home, private
 
 SYSTEMS = {"macos": "Mac", "linux": "Linux", "windows": "Windows"}
@@ -113,7 +113,8 @@ def execute(config, root, spec, wait, origin=None):
             # Results can arrive a moment after the job is marked finished.
             if receipt or job["state"] in ("cancelled", "lost") or unread >= 5:
                 receipt = receipt or {}
-                return {"id": key, "state": job["state"], "verified": bool(receipt.get("verified")),
+                return {"id": key, "state": job["state"], "host": job.get("host"),
+                        "verified": bool(receipt.get("verified")),
                         "exit": receipt.get("exit"), "elapsed": receipt.get("elapsed") or 0}
             unread += 1
         elif time.monotonic() > until:
@@ -160,8 +161,14 @@ def run(config, project, number, argv, report=False, target="macos", requires=()
         fetch(root, source(project, url, sha), sha)
         tell("pending", "Waiting for one of the owner's computers")
         finished = False
+        why, attempts = None, 1
         try:
             done = execute(config, root, spec, wait, origin)
+            if judge(done, intact(root, sha))[0] == "failure":
+                why = diagnosis.explain(config, done["id"], done.get("host"))
+                # The model may ask for one more run. Only that run's own receipt can pass.
+                if why and why["cause"] == "download":
+                    done, attempts = execute(config, root, spec, wait, origin), 2
         except Exception:
             finished = True
             tell("error", "The job could not be started or followed")
@@ -171,7 +178,7 @@ def run(config, project, number, argv, report=False, target="macos", requires=()
         if finished:
             tell(state, text)
         return {"pull": number, "commit": sha, "state": state, "summary": text, "reported": report,
-                "job": done["id"], "waiting": done.get("waiting")}
+                "job": done["id"], "waiting": done.get("waiting"), "why": why, "attempts": attempts}
     finally:
         # A job that is still going may not have copied its source yet.
         if finished:
