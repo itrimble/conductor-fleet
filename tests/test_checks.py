@@ -35,6 +35,9 @@ class OwnCheck(unittest.TestCase):
                        patch.object(checks, "execute", side_effect=self.execute)):
             target.start()
             self.addCleanup(target.stop)
+        for target in [patch.object(checks.time, "sleep")]:
+            self.pause = target.start()
+            self.addCleanup(target.stop)
 
     def github(self, resource, fields=None):
         if fields is None:
@@ -115,9 +118,18 @@ class OwnCheck(unittest.TestCase):
     def test_a_bad_download_is_tried_once_more(self):
         failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
         result, runs = self.explained("download", failed, self.outcome)
-        self.assertEqual((result["state"], result["attempts"], runs), ("success", 2, 2))
+        self.assertEqual((result["state"], result["attempts"], result["why"], runs), ("success", 2, None, 2))
+        self.pause.assert_called_with(checks.RETRY_PAUSE)
         result, runs = self.explained("download", failed, failed)
         self.assertEqual((result["state"], runs), ("failure", 2))
+
+    def test_the_explanation_is_about_the_last_attempt(self):
+        failed = {**self.outcome, "state": "failed", "exit": 1, "host": "box"}
+        found = [{"by": "model", "cause": cause, "evidence": "", "next": ""} for cause in ("download", "test")]
+        with patch.object(checks, "execute", side_effect=[dict(failed), dict(failed)]), \
+                patch.object(checks.diagnosis, "explain", side_effect=found):
+            result = self.check()
+        self.assertEqual((result["state"], result["why"]["cause"], result["attempts"]), ("failure", "test", 2))
 
     def test_an_unverified_receipt_is_never_a_pass(self):
         self.outcome["verified"] = False

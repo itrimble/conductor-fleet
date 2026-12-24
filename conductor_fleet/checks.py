@@ -22,6 +22,7 @@ ENDED = ("succeeded", "failed", "cancelled", "lost")
 # GitHub marks a job it never started the same way as one that failed. Only its message tells them apart.
 NEVER_RAN = (("refused", ("spending limit", "account payments have failed")),
              ("no computer", ("not acquired by runner",)))
+RETRY_PAUSE = 30  # Seconds for a slow connection to recover.
 RETRY = ("refused", "no computer", "waiting", "skipped")
 
 
@@ -185,11 +186,13 @@ def run(config, project, number, argv, report=False, target="macos", requires=()
         why, attempts = None, 1
         try:
             done = execute(config, root, spec, wait, origin)
-            if judge(done, intact(root, sha))[0] == "failure":
+            while judge(done, intact(root, sha))[0] == "failure":
                 why = diagnosis.explain(config, done["id"], done.get("host"))
                 # The model may ask for one more run. Only that run's own receipt can pass.
-                if why and why["cause"] == "download":
-                    done, attempts = execute(config, root, spec, wait, origin), 2
+                if attempts == 2 or not why or why["cause"] != "download":
+                    break
+                time.sleep(RETRY_PAUSE)
+                done, why, attempts = execute(config, root, spec, wait, origin), None, 2
         except Exception:
             finished = True
             tell("error", "The job could not be started or followed")
