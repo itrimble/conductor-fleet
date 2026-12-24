@@ -70,6 +70,15 @@ def intact(root, sha):
             and not cloud.git(root, "status", "--porcelain", "--untracked-files=no"))
 
 
+def source(project, url, sha):
+    """Copy from the project when it already has the commit. The hash proves the content is the same."""
+    try:
+        cloud.git(project, "cat-file", "-e", sha + "^{commit}")
+    except subprocess.CalledProcessError:
+        return url
+    return str(project)
+
+
 def fetch(root, url, sha):
     root.mkdir()
     cloud.git(root, "init", "-q")
@@ -148,7 +157,7 @@ def run(config, project, number, argv, report=False, target="macos", requires=()
     finished = True
     try:
         root = work / name.split("/")[1]
-        fetch(root, url, sha)
+        fetch(root, source(project, url, sha), sha)
         tell("pending", "Waiting for one of the owner's computers")
         finished = False
         try:

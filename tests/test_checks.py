@@ -72,6 +72,11 @@ class OwnCheck(unittest.TestCase):
         self.check()
         self.assertEqual(self.ran[0][0], "wanted")
 
+    def test_a_commit_the_project_already_has_is_not_downloaded_again(self):
+        with patch.object(checks, "repository", return_value=("example/tool", "https://github.invalid/none")):
+            self.check()
+        self.assertEqual(self.ran[0][0], "wanted")
+
     def test_nothing_is_sent_to_github_unless_asked(self):
         self.assertFalse(self.check(report=False)["reported"])
         self.assertEqual(self.posted, [])
